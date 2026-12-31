@@ -41,7 +41,7 @@ flowchart TD
     C --> D["Ontology · OWL/Protégé"]
     C --> E["검색 인덱스 · BM25/Dense"]
     subgraph LG["LangGraph"]
-        R["근거 검색 · 기획 기회 탐색"] --> G["GPT Luna 서비스 기획"]
+        R["근거 검색 · 기획 기회 탐색"] --> G["LLM 서비스 기획"]
         G --> F["근거 대조 · 기획안 정리"]
     end
     U["페르소나 · 기존 서비스 · 관심 주제"] --> R
@@ -50,7 +50,7 @@ flowchart TD
     F --> P["서비스 기획서 · PDF / Markdown"]
 ```
 
-**Tech Stack** · Python, LangGraph, GPT Luna, RDFLib, Protégé, SQLite FTS5, NumPy, ReportLab
+**Tech Stack** · Python, LangGraph, LLM, RDFLib, Protégé, SQLite FTS5, NumPy, ReportLab
 
 ## 결과물
 
