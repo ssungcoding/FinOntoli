@@ -41,19 +41,19 @@ class WorkflowTests(unittest.TestCase):
     def test_graph_pass(self):
         c=sample();mock_usage={"model_id":"gpt-6-luna","input_tokens":3,"output_tokens":2,"response_seconds":1}
         with patch.object(w.service,"plan",return_value=outcome(c)),patch.object(w,"read_cards",return_value={c["id"]:c}),patch.object(w,"semantic_review",return_value=({"issues":[],"bank_name":"","bank_evidence_ids":[]},mock_usage)):
-            p=w.run_workflow(REQ)
+            p=w.run_workflow_v1(REQ)
         self.assertEqual(p["verification"]["status"],"passed");self.assertEqual(p["verification"]["verified_claim_count"],1)
         self.assertEqual(p["telemetry"]["generation_calls"],2);self.assertEqual(p["workflow_trace"][-2]["node"],"verify_evidence")
     def test_conditional_rewrite(self):
         c=sample()
         with patch.object(w.service,"plan",return_value=outcome(c)),patch.object(w,"read_cards",return_value={c["id"]:c}),patch.object(w,"semantic_review",return_value=({"issues":[{"section":"alternative:A","reason":"확정 오류"}],"bank_name":"","bank_evidence_ids":[]},None)):
-            p=w.run_workflow(REQ)
+            p=w.run_workflow_v1(REQ)
         self.assertEqual(p["decision"],"partial");self.assertEqual(p["selected"],"B")
         self.assertIn("revise_or_abstain",[e["node"] for e in p["workflow_trace"]])
     def test_unavailable_verifier_honest(self):
         c=sample()
         with patch.object(w.service,"plan",return_value=outcome(c)),patch.object(w,"read_cards",return_value={c["id"]:c}),patch.object(w,"semantic_review",return_value=(None,None)):
-            p=w.run_workflow(REQ)
+            p=w.run_workflow_v1(REQ)
         self.assertEqual(p["decision"],"partial");self.assertEqual(p["verification"]["status"],"unavailable")
     def test_discovery_graph_routes_and_cutoff(self):
         ns=d.retrieval.NS+"id/";t=ns+"PlanningTopic/T04";ds=ns+"Dataset/DSX"

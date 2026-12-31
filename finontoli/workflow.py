@@ -221,3 +221,247 @@ def run_workflow(request,arm="O-R1",*,config=None):
         state=build_workflow().invoke(initial)
     return state["result"]
 
+
+# V2 service graph. The original v1 helpers remain available for the separately fixed
+# audit comparisons; the production entry points below use the deeper verifier.
+from . import verifier as v2
+build_workflow_v1=build_workflow
+run_workflow_v1=run_workflow
+
+class V2State(PlanningState,total=False):
+    segments:list
+    ledger:list
+    source:dict
+    extract_ok:bool
+    adjudication_ok:bool
+    verifier_calls:int
+    iteration:int
+    retrieval_count:int
+    retrieval_events:list
+    history:list
+    review:dict|None
+    original_decision:str
+    pre_repair_ledger:list
+    certified_sections:list
+    static_sections:list
+    repaired:bool
+    verification_failed:bool
+    no_model_abstain:bool
+
+def v2_graph():
+    return retrieval.graph_data(str(co.ONTOLOGY),co.ONTOLOGY.stat().st_mtime_ns) if co.ONTOLOGY.is_file() else None
+
+def validate_v2(state):
+    out=validate_node(state)
+    out["config"]["max_iterations"]=min(v2.MAX_ITERATIONS,max(0,int(state.get("config",{}).get("max_iterations",v2.MAX_ITERATIONS))))
+    return out
+def add_usage(result,usage,role):
+    if not usage:return
+    t=result.setdefault("telemetry",{});calls=t.setdefault("call_usage",[])
+    calls.append(dict(ordinal=len(calls)+1,role=role,**usage))
+    t["generation_calls"]=int(t.get("generation_calls",0))+1;t["attempts"]=int(t.get("attempts",0))+1;t["model_called"]=True
+    tokens=t.setdefault("tokens",{});times=t.setdefault("latencies_s",{})
+    tokens["input"]=tokens.get("input",0)+int(usage["input_tokens"]);tokens["output"]=tokens.get("output",0)+int(usage["output_tokens"])
+    times["generation"]=times.get("generation",0)+float(usage["response_seconds"])
+def extract_v2(state):
+    p=copy.deepcopy(state["result"]);seg=v2.segments(p)
+    # Never trust rendered copies; fetch each known ID from the immutable index.
+    ids=list(dict.fromkeys(c["id"] for c in p.get("evidence_cards",[]) if isinstance(c,dict) and isinstance(c.get("id"),str)))[:32]
+    source={k:c for k,c in read_cards(ids).items() if k==c.get("id")}
+    orig=p.get("decision","abstain")
+    if orig=="abstain":
+        # No speculative prose from an abstaining planner is exposed. Facts can be independently rebound.
+        ledger=v2.structured_ledger(p);ok=True;usage=None
+    else:
+        ledger,ok,usage=v2.extract_claims(p,seg)
+    add_usage(p,usage,"atomic_extractor")
+    return event(state,"extract_claims","ok" if ok else "insufficient",f"노출 문장 {len(seg)}개 · 원자 주장 {len(ledger)}개 · 출처 재조회 {len(source)}개",
+                 result=p,segments=seg,ledger=ledger,source=source,extract_ok=ok,verifier_calls=int(orig!="abstain" and any(not (s["structured"] or {}).get("kind")=="fact" for s in seg)),
+                 original_decision=orig,iteration=0,retrieval_count=0,retrieval_events=[],history=[],no_model_abstain=(orig=="abstain"))
+def bind_v2(state):
+    rows=v2.bind_claims(state["ledger"],state["source"],state["req"],v2_graph())
+    hard=sum(r["hard"] for r in rows);bound=sum(r.get("graph_status")=="row_bound" for r in rows)
+    return event(state,"bind_evidence","ok" if not hard else "issues",f"정확 원문/시점/단위/범위 대조 · 온톨로지 행 연결 {bound}개 · 강제 차단 {hard}개",ledger=rows)
+def adjudicate_v2(state):
+    p=copy.deepcopy(state["result"]);rows=state["ledger"];ok=state.get("extract_ok",False)
+    calls=state.get("verifier_calls",0);review=None;usage=None;failed=False
+    if state.get("no_model_abstain"):
+        valid=True
+    elif not ok or calls>=v2.MAX_VERIFIER_CALLS:
+        rows=[dict(r,status="insufficient",reason_codes=["verifier_output_invalid"]) if v2.should_adjudicate(r) else r for r in rows]
+        valid=False;failed=True
+    else:
+        review,usage=v2.adjudicate(rows,state["segments"],state["source"],state["req"])
+        calls+=1
+        rows,valid=v2.apply_adjudication(rows,review,state["source"],state["req"])
+        graph=v2_graph()
+        for r in rows:
+            if not r.get("original") and r.get("proofs"):
+                r["graph_status"]="row_bound" if any(v2.graph_binding(state["source"][i],graph)=="row_bound" for i in r["evidence_ids"] if i in state["source"]) else "table_only"
+        failed=not valid
+        add_usage(p,usage,"context_adjudicator")
+    history=[*state.get("history",[]),{"iteration":state.get("iteration",0),"claims":[{k:r.get(k) for k in ("claim_id","status","reason_codes","evidence_ids")} for r in rows]}]
+    good=sum(r["status"]=="supported" for r in rows);bad=sum(v2.requires_repair(r) for r in rows)
+    return event(state,"adjudicate_claims","unavailable" if failed else "issues" if bad else "passed",
+                 f"근거 지지 {good}개 · 보류/수정 대상 {bad}개 · 반복 {state.get('iteration',0)}",
+                 result=p,ledger=rows,review=review,adjudication_ok=valid,verification_failed=failed,verifier_calls=calls,history=history)
+def after_adjudicate(state):
+    if not state.get("adjudication_ok") or state.get("no_model_abstain"):return "repair_or_abstain"
+    if any(v2.requires_repair(r) and not r.get("hard") for r in state["ledger"]) and state["iteration"]<state["config"].get("max_iterations",v2.MAX_ITERATIONS) and state["verifier_calls"]<v2.MAX_VERIFIER_CALLS:return "targeted_retrieval"
+    return "repair_or_abstain"
+def retrieve_counterevidence(state):
+    p=copy.deepcopy(state["result"]);source=dict(state["source"])
+    added,n,events=v2.targeted_search(state["ledger"],state["req"],source,v2_graph())
+    source.update({k:c for k,c in added.items() if k==c.get("id") and not v2.source_codes(c,state["req"])})
+    return event(state,"targeted_retrieval","ok" if added else "insufficient",
+                 f"동일 스냅샷 FTS·범위 제한 {n}개 질의 · 추가 원문 {len(added)}개",
+                 result=p,source=source,iteration=state["iteration"]+1,retrieval_count=state.get("retrieval_count",0)+n,retrieval_events=[*state.get("retrieval_events",[]),*events])
+def clear_proposal(p,req,arm):
+    safe=no_evidence(req,arm)
+    for key in ("summary","alternatives","selected","selection_reason","experiment","limitations","abstention_reason","decision"):p[key]=copy.deepcopy(safe[key])
+    return p
+def repair_v2(state):
+    p=copy.deepcopy(state["result"]);original=p.get("atomic_claims",[]);rows=copy.deepcopy(state["ledger"]);source=state["source"];req=state["req"]
+    import re
+    known={r["source_claim_id"] for r in rows if r.get("original") and r["status"]=="supported" and not r.get("hard")}
+    for r in rows:
+        if r.get("original"):continue
+        refs=re.findall(r"(?<![A-Za-z0-9_-])(?:E|C|D)\d+(?![A-Za-z0-9_-])",r["statement"])
+        if any(ref not in known for ref in refs):
+            r["status"]="insufficient";r["hard"]=True;r["reason_codes"]=["invalid_citation"]
+    bad=[r for r in rows if v2.requires_repair(r)];sections={r["section"] for r in bad};static=[]
+    cross_conflict=any(r.get("cross_conflict") for r in rows)
+    good_exact={r["source_claim_id"]:r for r in rows if r.get("original") and r["status"]=="supported" and not r.get("hard")}
+    # Neither a missing source nor a malformed reviewer may leave dependent factual prose.
+    unavailable=not state.get("adjudication_ok") or not state.get("extract_ok")
+    no_model=state.get("no_model_abstain")
+    if unavailable or no_model or cross_conflict:
+        # Only exact deterministic source rows survive unavailable/abstaining review.
+        rebound=v2.bind_claims(v2.structured_ledger(p),source,req,v2_graph())
+        good_exact={r["source_claim_id"]:r for r in rebound if r["status"]=="supported" and not r["hard"]}
+        p["atomic_claims"]=[c for c in original if c.get("kind")=="fact" and c.get("id") in good_exact]
+        clear_proposal(p,req,state["arm"])
+        if cross_conflict:p["summary"]="동일 관측 범위의 출처 값이 상충하여 단일 값이나 서비스 결론을 보류합니다."
+        static=[(s["section"],s["statement"]) for s in v2.segments(p) if not (s["structured"] or {}).get("kind")=="fact"]
+    else:
+        p["atomic_claims"]=[c for c in original if (c.get("kind")=="fact" and c.get("id") in good_exact) or (c.get("kind")=="hypothesis" and "hypothesis:"+str(c.get("id")) not in sections) or (c.get("kind")=="missing" and "unknown:"+str(c.get("id")) not in sections)]
+        if "summary" in sections:
+            p["summary"]="자료에 의해 확인된 사실과 별도로 검증할 기획 제안을 제시합니다."
+            static.append(("summary",p["summary"]))
+        p["alternatives"]=[a for a in p.get("alternatives",[]) if "alternative:"+str(a.get("id")) not in sections]
+        if p.get("selected") not in {a.get("id") for a in p["alternatives"]}:
+            p["selected"]=p["alternatives"][0]["id"] if p["alternatives"] else "";sections.add("selection_reason")
+        if "selection_reason" in sections:
+            p["selection_reason"]="검증된 제안 중 후속 실험으로 적합성을 판단할 후보입니다."
+            static.append(("selection_reason",p["selection_reason"]))
+        if "experiment" in sections:
+            p["experiment"]=no_evidence(req,state["arm"])["experiment"]
+            static.extend(("experiment",x) for x in p["experiment"].values())
+        if "limitations" in sections:p["limitations"]=[]
+        if "abstention_reason" in sections:p["abstention_reason"]=""
+        if not p.get("alternatives") or not good_exact:
+            clear_proposal(p,req,state["arm"]);p["atomic_claims"]=[c for c in p["atomic_claims"] if c.get("kind")=="fact"]
+            static=[(s["section"],s["statement"]) for s in v2.segments(p) if not (s["structured"] or {}).get("kind")=="fact"]
+        elif bad:
+            p["decision"]="partial"
+    # All card copies come from trusted SQLite, never the raw draft's display URL.
+    eligible_source={i:c for i,c in source.items() if not v2.source_codes(c,req)}
+    p["evidence_cards"]=[service.ui_card(c) for c in eligible_source.values()]
+    p["trace"]["retrieved_ids"]=list(eligible_source);p["trace"]["verification_retrieval"]=state.get("retrieval_events",[])
+    graph=v2_graph()
+    p["trace"]["graph_paths"]=[dict(path,card_id=c["id"]) for c in eligible_source.values() for path in retrieval.paths_for(c,graph,set())] if graph and all(c.get("key") and "rdf_class" in c for c in eligible_source.values()) else []
+    accepted={(r["section"],s["statement"]) for s in state["segments"] for r in rows if r["segment_id"]==s["segment_id"] and not any(v2.requires_repair(q) for q in rows if q["segment_id"]==s["segment_id"])}
+    # The final text can contain only certified unchanged full segments or controlled templates.
+    changed=bool(bad or unavailable or no_model or cross_conflict)
+    return event(state,"repair_or_abstain","abstained" if p["decision"]=="abstain" else "repaired" if changed else "unchanged",
+                 f"미지지 주장 {len(bad)}개 · 검증된 사실 {len(good_exact)}개 · 위험 문구 삭제/보류",
+                 result=p,ledger=rows,pre_repair_ledger=rows,certified_sections=list(accepted),static_sections=static,repaired=changed)
+def final_gate(state):
+    p=copy.deepcopy(state["result"]);req=state["req"];source=state["source"];rows=state["ledger"]
+    final_seg=v2.segments(p);rebound=v2.bind_claims(v2.structured_ledger(p),source,req,v2_graph())
+    bad_facts=[r for r in rebound if r["status"]!="supported" or r["hard"]]
+    certified={tuple(x) for x in state.get("certified_sections",[])}|{tuple(x) for x in state.get("static_sections",[])}
+    unverified=[s for s in final_seg if not (s["structured"] or {}).get("kind")=="fact" and (s["section"],s["statement"]) not in certified]
+    retained_check={(s["section"],s["statement"]) for s in final_seg}
+    used_segments={s["segment_id"] for s in state["segments"] if (s["section"],s["statement"]) in retained_check}
+    for r in rows:
+        if r["segment_id"] in used_segments and not r.get("original") and r["status"]=="supported":
+            if not r.get("proofs") or not all(v2.proof_valid(r,e,source,req) for e in r["proofs"]):unverified.append(r)
+    selected_ok=p["decision"]=="abstain" or p.get("selected") in {a.get("id") for a in p.get("alternatives",[])}
+    integrity_fail=bool(bad_facts or unverified or not selected_ok)
+    if integrity_fail:
+        good={r["source_claim_id"] for r in rebound if r["status"]=="supported" and not r["hard"]}
+        p["atomic_claims"]=[c for c in p.get("atomic_claims",[]) if c.get("kind")=="fact" and c["id"] in good]
+        clear_proposal(p,req,state["arm"])
+        final_seg=v2.segments(p);rebound=v2.bind_claims(v2.structured_ledger(p),source,req,v2_graph())
+    any_bad=[r for r in rows if v2.requires_repair(r)]
+    p["verification"]=None
+    gate=gate_bank_v2(state.get("review") if state.get("adjudication_ok") and not any_bad and p["decision"]!="abstain" else None,p,source,state.get("opportunity"))
+    source_facts=[r for r in rebound if r["status"]=="supported" and not r["hard"]]
+    removed=[r["claim_id"] for r in any_bad]
+    if integrity_fail:removed.extend(r["claim_id"] for r in bad_facts)
+    issues=[{"claim_id":r["claim_id"],"section":r["section"],"reason":"원문·맥락 검증 불충족","reason_codes":r["reason_codes"]} for r in any_bad]
+    if not state.get("extract_ok") or not state.get("adjudication_ok"):
+        issues.append({"section":"verification","reason":"검증 출력이 불완전하거나 사용할 수 없어 기획 문구를 보류","reason_codes":["verifier_output_invalid"]})
+    if any(r.get("cross_conflict") for r in rows):issues.append({"section":"source_consistency","reason":"동일 관측 범위의 직접 출처 값이 서로 달라 단일 결론 보류","reason_codes":["source_discrepancy"]})
+    if integrity_fail:issues.append({"section":"final_output","reason":"최종 재검증 실패로 안전한 사실/보류만 반환","reason_codes":["final_integrity_failed"]})
+    # Store only a public ledger; no full model messages, source excerpts, or private reasoning.
+    entries=[]
+    retained={(s["section"],s["statement"]) for s in final_seg}
+    for r in rows:
+        entries.append({k:r.get(k) for k in ("claim_id","segment_id","section","kind","statement","status","reason_codes","evidence_ids","subject","scope","period","metric","field","value","unit","graph_status","source_claim_id")} | {"retained":not v2.requires_repair(r) and any(s["segment_id"]==r["segment_id"] and (s["section"],s["statement"]) in retained for s in state["segments"])})
+    status="unavailable" if state.get("verification_failed") else "abstained" if p["decision"]=="abstain" else "partial" if issues or state.get("repaired") else "passed"
+    verification={"version":v2.VERSION,"status":status,"source_checks":"passed" if not bad_facts else "issues_found",
+                  "semantic_review":"not_run" if state.get("no_model_abstain") else "completed" if state.get("adjudication_ok") else "unavailable",
+                  "checked_claim_count":sum(r["kind"]=="fact" for r in rows),"verified_claim_count":len(source_facts),"verified_narrative_fact_count":sum(r["kind"]=="fact" and not r.get("original") and r["status"]=="supported" and r["segment_id"] in used_segments for r in rows) if not integrity_fail else 0,"removed_claims":list(dict.fromkeys(removed)),"issues":issues,
+                  "claim_ledger":entries,"iterations":state.get("iteration",0),"retrieval_count":state.get("retrieval_count",0),"retrieval_events":state.get("retrieval_events",[]),
+                  "verifier_calls":state.get("verifier_calls",0),"history":state.get("history",[]),"final_reverified":bool(rebound) and not integrity_fail and all(r["status"]=="supported" and not r["hard"] for r in rebound),"final_integrity_safe":all(r["status"]=="supported" and not r["hard"] for r in rebound),
+                  "review_limits":{"max_iterations":state["config"].get("max_iterations",v2.MAX_ITERATIONS),"max_focused_queries":v2.MAX_RETRIEVALS,"max_verifier_calls":v2.MAX_VERIFIER_CALLS,"max_output_tokens_per_verifier_call":v2.MAX_OUT_TOKENS},
+                  "bank_supported":gate["supported"],"bank":gate}
+    return event(state,"reverify_final","passed" if verification["final_reverified"] and not integrity_fail else "abstained",
+                 f"최종 원문 사실 {len(source_facts)}개 · 유지 문구/템플릿 및 선택 대안 재검증",result=p,verification=verification)
+def gate_bank_v2(review,p,source,op):
+    fallback=gate_bank(None,p,source,op)
+    if not review or not op:return fallback
+    candidate=gate_bank(review,p,source,op)
+    if not candidate["supported"]:return fallback
+    # Restrict to the two *selected* distinct source datasets, not an unrelated third.
+    pair=[source.get(i) for i in candidate["ids"]]
+    if not all(pair) or pair[0]["dataset_id"]==pair[1]["dataset_id"]:return fallback
+    selected=next((a for a in p.get("alternatives",[]) if a.get("id")==p.get("selected")),{})
+    terms=set(retrieval.terms(selected.get("title","")+" "+selected.get("description","")))
+    meaningful={t for t in terms if len(t)>=3 and t not in {"서비스","고객","금융","가상","제안","은행","검증","사용자","기능","해당","조건"}}
+    if not meaningful or any(not (meaningful & set(retrieval.terms(c.get("title","")+" "+c.get("text","")))) for c in pair):return fallback
+    return candidate
+def build_workflow(*,verify_only=False):
+    from langgraph.graph import StateGraph,START,END
+    g=StateGraph(V2State)
+    nodes=(("validate_input",validate_v2),("discover_sources",retrieve_node),("plan_service",plan_node),("extract_claims",extract_v2),("bind_evidence",bind_v2),("adjudicate_claims",adjudicate_v2),("targeted_retrieval",retrieve_counterevidence),("repair_or_abstain",repair_v2),("reverify_final",final_gate),("finalize",finalize_node))
+    for name,f in nodes:g.add_node(name,f)
+    g.add_edge(START,"extract_claims" if verify_only else "validate_input")
+    if not verify_only:
+        g.add_edge("validate_input","discover_sources");g.add_edge("discover_sources","plan_service");g.add_edge("plan_service","extract_claims")
+    g.add_edge("extract_claims","bind_evidence");g.add_edge("bind_evidence","adjudicate_claims")
+    g.add_conditional_edges("adjudicate_claims",after_adjudicate,{"targeted_retrieval":"targeted_retrieval","repair_or_abstain":"repair_or_abstain"})
+    g.add_edge("targeted_retrieval","bind_evidence");g.add_edge("repair_or_abstain","reverify_final");g.add_edge("reverify_final","finalize");g.add_edge("finalize",END)
+    return g.compile()
+def run_workflow(request,arm="O-R1",*,config=None):
+    from langsmith import tracing_context
+    if not isinstance(request,dict):raise ValueError("요청 데이터는 객체여야 합니다.")
+    initial={"request":request,"arm":arm,"config":config or {},"workflow_trace":[],"started":time.monotonic()}
+    with tracing_context(enabled=False):state=build_workflow().invoke(initial,config={"recursion_limit":24})
+    return state["result"]
+def verify_existing(result,req,*,config=None):
+    """Verification-only entry for controlled same-draft tests. No new planning call."""
+    from langsmith import tracing_context
+    cfg=config or {}
+    initial={"req":req,"request":req,"arm":result.get("arm","O-R1"),"config":{"trace_metrics":False,"max_iterations":min(v2.MAX_ITERATIONS,max(0,int(cfg.get("max_iterations",v2.MAX_ITERATIONS))))},"result":copy.deepcopy(result),"opportunity":None,"workflow_trace":[],"started":time.monotonic()}
+    with tracing_context(enabled=False):state=build_workflow(verify_only=True).invoke(initial,config={"recursion_limit":24})
+    return state["result"]
+
+# Explicit legacy entry used only by historical v1 regression fixtures.
+def run_workflow_v1(request,arm="O-R1",*,config=None):
+    from langsmith import tracing_context
+    initial={"request":request,"arm":arm,"config":config or {},"workflow_trace":[],"started":time.monotonic()}
+    with tracing_context(enabled=False):state=build_workflow_v1().invoke(initial)
+    return state["result"]
