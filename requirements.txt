@@ -1,0 +1,29 @@
+# FinOntoli: verified on CPython 3.12.7 (macOS arm64).
+# Runtime + reproducible validation/report tooling; install in an isolated venv.
+openai==3.77.0
+python-dotenv==1.2.5
+numpy==2.6.0
+rdflib==7.6.0
+pyshacl==0.40.2
+langsmith==0.18.5
+pytest==9.2.0
+reportlab==4.5.1
+pillow==12.3.0
+pypdf==7.4.2
+pymupdf==1.28.2
+matplotlib==3.11.2
+langgraph==1.3.6
+
+# Tested LangGraph transitive versions (CPython 3.12); original evaluator pins unchanged.
+httpcore==1.0.9
+httpx==0.29.0
+jsonpatch==1.49
+jsonpointer==3.13
+langchain-core==1.9.8
+langchain-protocol==0.0.22
+langgraph-checkpoint==4.4.2
+langgraph-prebuilt==1.2.0
+langgraph-sdk==0.4.17
+ormsgpack==1.13.1
+pyyaml==6.0.5
+tenacity==9.2.1
