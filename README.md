@@ -2,7 +2,7 @@
 
 **기존 [온토리(Ontory)](https://github.com/ssungcoding/2026-farmthon)를 금융 서비스 기획 분야로 확장한 프로젝트입니다.**
 
-공공 금융 데이터를 온톨로지로 연결하여 고객의 니즈에 맞는 신규 서비스와 개선안을 기획하는 AI 에이전트입니다.
+공공 금융 데이터와 온톨로지를 활용하여 고객 페르소나에 맞는 신규 서비스를 기획하거나 기존 금융 서비스의 개선안을 제안하는 AI 에이전트입니다.
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-1.3.6-1C3C3C)
@@ -12,42 +12,58 @@
 
 | 기능 | 설명 |
 |---|---|
-| **신규 서비스 기획** | 페르소나의 니즈에 맞는 근거 기반 서비스 및 검증 가설 제안 |
-| **기존 서비스 개선** | 기존 서비스의 유지 조건과 변경 가설을 바탕으로 개선안 제안 |
-| **기획 기회 자동 탐색** | 공개 데이터의 관측 신호를 활용한 서비스 선정 및 기획서 PDF·Markdown 생성 |
+| 신규 서비스 기획 | 고객 페르소나와 금융 니즈에 맞는 서비스 제안 |
+| 기존 서비스 개선 | 기존 서비스의 유지 조건과 변경 가설에 맞는 개선안 제안 |
+| 기획 기회 자동 탐색 | 공개 금융 데이터의 관측 신호를 활용해 새로운 서비스 발굴 및 기획서 생성 |
 
-## 작동 원리
+## 활용 데이터
 
-```text
-공공데이터 → Semantic Model → Ontology
-                                  ↓
-페르소나/관심 주제 → 근거 검색 → GPT Luna 기획 → 기획서
+금융상품·금리 공시, 고객 만족도·이용 행태, 민원, 서비스 사례, 법령·정책 자료 등 공개 자료를 수집했습니다. 아래는 실제 수집에 사용한 기관 및 포털의 대표 링크입니다.
+
+| 구분 | 데이터 출처 |
+|---|---|
+| 공공데이터 API | [공공데이터포털](https://www.data.go.kr/) (금융위원회·예금보험공사·서민금융진흥원 등) |
+| 금융 공시·정책 | [금융위원회](https://www.fsc.go.kr/) · [금융감독원 금융상품 한눈에](https://finlife.fss.or.kr/) · [금융규제 샌드박스](https://sandbox.fintech.or.kr/) |
+| 법령·규제 | [국가법령정보센터](https://www.law.go.kr/) · [국가법령정보 공동활용](https://open.law.go.kr/) |
+| 금융·소비자 조사 | [한국은행](https://www.bok.or.kr/) · [한국소비자원](https://www.kca.go.kr/) · [한국주택금융공사](https://corp.hf.go.kr/) · [보험연구원](https://kiri.or.kr/) |
+| 서민금융·우체국 | [서민금융진흥원](https://www.kinfa.or.kr/) · [우체국예금](https://epostbank.go.kr/) |
+| 은행별 공개 자료 | [IBK기업은행](https://www.ibk.co.kr/) · [KB국민은행](https://www.kbstar.com/) · [우리은행](https://spot.wooribank.com/) · [하나은행](https://www.kebhana.com/) · [Sh수협은행](https://www.suhyup-bank.com/) · [카카오뱅크](https://www.kakaobank.com/) · [한국씨티은행](https://www.citibank.co.kr/) |
+| 공식 보고서 배포·재게시 | [KDI 경제교육·정보센터](https://eiec.kdi.re.kr/) · [하나카드](https://www.hanacard.co.kr/) |
+
+**65개 데이터셋** → **17,076개 검색 근거 카드** · **44개 온톨로지 클래스**
+
+## 전체 아키텍처
+
+```mermaid
+flowchart TD
+    A["공개 금융 자료"] --> B["MD/CSV 표준화 · Data Modeling"]
+    B --> C["Semantic Model"]
+    C --> D["Ontology · OWL/Protégé"]
+    C --> E["검색 인덱스 · BM25/Dense"]
+    subgraph LG["LangGraph"]
+        R["근거 검색 · 기획 기회 탐색"] --> G["GPT Luna 서비스 기획"]
+        G --> F["근거 대조 · 기획안 정리"]
+    end
+    U["페르소나 · 기존 서비스 · 관심 주제"] --> R
+    D --> R
+    E --> R
+    F --> P["서비스 기획서 · PDF / Markdown"]
 ```
 
-65개 데이터셋 · 17,076개 근거 카드 · 44개 온톨로지 클래스
+**Tech Stack** · Python, LangGraph, GPT Luna, RDFLib, Protégé, SQLite FTS5, NumPy, ReportLab
 
-근거 검증은 별도 서비스가 아니라 기획서를 작성하는 과정의 내부 로직입니다.
+## 결과물
 
-**Tech Stack** · Python, LangGraph, GPT Luna, RDFLib, Protégé, SQLite FTS5, ReportLab
+- **기획안:** 서비스명, 대상 고객, 기획 배경, 제안 기능, 선정 이유, 비교 대안
+- **실행 계획:** 적용 범위, 실험·성과 지표, 준법 확인 사항
+- **근거:** 관측 대상·시점·출처와 해석 한계 (근거가 부족한 사실·적용 범위는 보류 또는 한정)
 
-## 평가
+기획 결과는 웹 화면으로 제공되며, 자동 탐색 기획서는 PDF와 Markdown으로 저장할 수 있습니다.
 
-기존 검색·검토 조건의 2×2 비교 평가(30개 과제 × 4조건)는 **120/120개** 실행·자동 평가를 완료했습니다. 원문 지지율은 온톨로지+검토 74.75%, 하이브리드+검토 75.22%로 우위가 확인되지 않았습니다. 후속 내부 검증 로직과 자동 탐색 기능, 실제 서비스 성과는 이 비교 평가에 포함되지 않았습니다.
+[실행 가이드](docs/setup.md) · [온톨로지 구축](docs/ontology.md)
 
-## 실행 및 문서
+## 온톨로지 활용 문의
 
-[실행·평가 가이드](docs/setup.md) · [온톨로지 구축](docs/ontology.md) · [내부 검증 로직](docs/verifier.md)
+코드만 공개하며 원자료와 구축된 온톨로지 파일, 생성 결과 및 API 키는 저장소에 포함하지 않습니다.
 
-```bash
-# 로컬 데이터, API 키 및 환경 설정 후
-python -m finontoli.index
-python app.py --port 8501
-```
-
-[기획 작업실](http://127.0.0.1:8501/) · [자동 탐색](http://127.0.0.1:8501/discover)
-
-## 데이터 문의
-
-코드만 공개하며 원자료·온톨로지 파일·모델 산출물·API 키는 저장소에 포함하지 않습니다.
-
-데이터 활용 요청: **[shkim.work01@gmail.com](mailto:shkim.work01@gmail.com)** (제공·이용 범위 별도 협의)
+구축된 온톨로지 활용 관련 문의: **[shkim.work01@gmail.com](mailto:shkim.work01@gmail.com)**
