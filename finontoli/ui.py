@@ -117,33 +117,185 @@ def method():
     return shell("이용 안내",'''<div class="crumb">WORKSPACE <span>/</span> FIELD GUIDE</div><div class="hero"><div class="kicker"><span class="tick"></span>FIELD GUIDE</div><h1>근거를 읽는 방법</h1><p>서비스를 결정하기 전에, 확인한 사실과 기획자의 가설을 구분하세요.</p></div><div class="guide"><section class="panel"><div class="cap">01 / 관측 범위</div><h2>누구의 무엇을 측정했나</h2><p>기관 수준의 만족도는 특정 앱 기능의 만족도가 아닙니다. 조사 응답 수를 응답자 수로, 민원 건수를 불만족 비율로 단정하지 않습니다.</p></section><section class="panel"><div class="cap">02 / 시점</div><h2>언제까지 확인했나</h2><p>상품 공시·서비스 공지·법령 시행은 서로 다른 날짜입니다. 스냅샷에 있는 상품이 지금도 판매 중이라는 뜻은 아닙니다.</p></section><section class="panel"><div class="cap">03 / 검토</div><h2>무엇을 아직 모르는가</h2><p>기대 효과는 검증 계획과 함께 가설로 남깁니다. 규정과 정책은 법률 판단이 아니라 담당자에게 확인할 질문입니다.</p></section></div>''',"method")
 
 
-def discover(token, values=None, error="", service_status=None, has_example=False):
+def discover(token, values=None, error="", service_status=None, has_example=False, has_v2=False, has_v1=False):
     v=values or {}; s=service_status or {}
     msg=f'<div class="alert" role="alert">{e(error)}</div>' if error else ""
     demo='<p><a href="/discover/example">저장된 실제 기획서 예시 열기 ↗</a><br><small>저장 결과만 불러오며 API 비용이 들지 않습니다.</small></p>' if has_example else ""
+    if has_v2:
+        demo='<p><a href="/discover/example/v2">검증기 v2 실제 실행 예시 ↗</a><br><small>저장된 결과만 표시합니다.</small></p>'
+        if has_v1:demo+='<p><a href="/discover/example/v1">이전 v1 기획 결과</a></p>'
     count=s.get("card_count"); status=badge(f"로컬 근거 {count:,}개") if isinstance(count,int) and s.get("ready") else ""
     return shell("트렌드 기반 자동 기획서",f'''<div class="crumb">WORKSPACE <span>/</span> DISCOVERY LAB</div><div class="hero"><div class="kicker"><span class="tick"></span>DISCOVERY LAB</div><h1>공개 근거에서 찾는<br class="small"> 다음 금융 서비스.</h1><p>페르소나 없이 시작하세요. 자료에 나타난 신호를 찾아 고객 문제, 제안 기능, 검증 방법을 한 편의 기획서로 묶습니다. 관측 사실과 시장 추세 가설은 구분합니다.</p></div>{msg}<div class="columns"><section class="panel"><div class="cap">01 / DISCOVERY BRIEF</div><h2>트렌드 기반 자동 기획서</h2><form action="/discover" method="post"><input type="hidden" name="token" value="{e(token)}">{field("need","관심 주제 · 선택",v,"비워 두면 연결된 공개자료 범위에서 탐색합니다.",area=True,limit=1200)}{field("target_institution","검토 희망 은행 · 선택",v,"은행명을 입력해도 특정 은행에 맞는 직접 근거가 없으면 업권 수준으로 제안합니다.",limit=150)}<div class="field"><label for="as_of">근거 기준일</label><input id="as_of" name="as_of" type="date" value="{e(v.get("as_of",date.today().isoformat()))}" required></div><div class="action"><button type="submit">자동 기획서 생성 →</button><small>제출하면 설정한 모델 API를 호출합니다.</small></div></form></section><aside><section class="panel dark"><div class="cap">02 / RESEARCH WORKFLOW</div><h2>하나의 기획서로<br>좁혀 갑니다.</h2><ol class="steps"><li><b>근거에서 신호 탐색</b><span>공개 시점과 관측 대상을 확인합니다.</span></li><li><b>은행 또는 업권 범위 결정</b><span>특정 은행의 적합성을 자료가 지지하는지 나눠 봅니다.</span></li><li><b>기획서 검증</b><span>사실·가설·근거 공백과 필요한 실험을 구분합니다.</span></li></ol></section><section class="panel"><div class="cap">SCOPE</div><h3>현재 자료의 범위</h3><p class="muted">고정된 공개자료 스냅샷에서 탐색합니다. 전체 금융시장의 최신 동향이나 개별 은행의 수요를 보장하지 않습니다.</p>{status}{demo}</section></aside></div>''',"discover")
 
 
-def workflow_panel(data):
+AUDIT_STATUS = {
+    "supported": ("근거 지지", "audit-good"),
+    "contradicted": ("근거와 상충", "audit-bad"),
+    "insufficient": ("근거 불충분", "audit-warn"),
+    "out_of_scope": ("범위 밖", "audit-warn"),
+    "hypothesis": ("검증할 가설", "audit-neutral"),
+    "not_applicable": ("사실 검증 비대상", "audit-neutral"),
+}
+AUDIT_REASON = {
+    "wrong_statement":"표시한 문장과 원문 재구성 불일치", "wrong_value":"원문 값 불일치", "wrong_unit":"단위 불일치", "wrong_period":"관측 시점 불일치",
+    "wrong_subject":"측정 대상 불일치", "wrong_scope":"관측 범위 불일치", "wrong_quote":"인용 문구 불일치",
+    "invalid_citation":"인용 ID 불일치", "future_source":"기준일 이후 자료", "source_provenance_missing":"출처 확인 실패",
+    "unsupported_causality":"인과·효과를 뒷받침하는 근거 없음", "unknown_conflicts_known":"확인된 사실과 미확인 주장이 충돌",
+    "unbound_claim":"사실 주장과 원문 근거 연결 없음", "reviewer_unavailable":"독립 검증기 이용 불가",
+    "verifier_output_invalid":"검증 응답 형식 부적합", "model_contradiction":"독립 의미 검증에서 상충 확인",
+    "model_insufficient":"독립 의미 검증에서 근거 부족 확인", "verified_exact":"원문 필드 일치",
+    "supported_by_context":"관련 원문 맥락 지지", "qualification_only":"범위·한계 표시",
+}
+
+
+def audit_text(obj):
+    # Only the structured record fields are displayed. Never read an agent prompt or raw trace.
+    s=label(obj)
+    s=re.sub(r"(?i)https?://\S+|file:/+\S+|/(?:Users|home|private|tmp)/\S+|[A-Za-z]:\\\S+","[링크·경로 생략]",s)
+    return re.sub(r"(?i)\b(?:sk-|lsv2_|lsv2-)[\w-]{8,}|\b(?:api[_-]?key|secret|authorization)[=:]\s*\S+","[비공개]",s)
+
+
+def audit_links(items, ids):
+    parts=[]
+    for key in seq(items):
+        if not isinstance(key,str):continue
+        shown=e(audit_text(key))
+        if key in ids:parts.append(f'<a class="cite" href="#e-{ids[key]}">{shown}</a>')
+        else:parts.append(badge(audit_text(key)+" · 표시 카드 없음"))
+    return " ".join(parts)
+
+
+def claim_audit_panel(v, card_ids):
+    ledger=v.get("claim_ledger")
+    if not isinstance(ledger,list):return ""
+    entries=[x for x in ledger if isinstance(x,dict)]
+    counts=[]
+    for k,(title,css) in AUDIT_STATUS.items():
+        n=sum(x.get("status")==k for x in entries)
+        if n:counts.append(f'<div class="audit-stat {css}"><b>{n}</b><small>{e(title)}</small></div>')
+    scope_count=sum(bool(set(seq(c.get("reason_codes")))&{"wrong_subject","wrong_scope","wrong_period","future_source"}) for c in entries)
+    if scope_count:counts.append(f'<div class="audit-stat audit-warn"><b>{scope_count}</b><small>범위·시점 오류 (중복)</small></div>')
+    groups={k:[] for k in ("needs","supported","other")}
+    removed={str(k) for k in seq(v.get("removed_claims")) if isinstance(k,str)}
+    for c in entries:
+        code=c.get("status")
+        name,color=AUDIT_STATUS.get(code,("판정 미확인","audit-neutral"))
+        cid=audit_text(c.get("claim_id") or c.get("id"))
+        kind={"fact":"사실 주장","hypothesis":"기획 가설","missing":"근거 공백","unknown":"미확인 진술","proposal":"제안"}.get(c.get("kind"),audit_text(c.get("kind")))
+        stmt=audit_text(c.get("statement") or c.get("text"))
+        where=audit_text(c.get("section"))
+        rs=[AUDIT_REASON.get(k,audit_text(k)) for k in seq(c.get("reason_codes")) if isinstance(k,str)]
+        why=c.get("reason_detail")
+        if isinstance(why,str) and why:rs.append(audit_text(why))
+        final_note="최종안에서 제외" if c.get("retained") is False or any(str(c.get(k) or "") in removed for k in ("claim_id","source_claim_id","segment_id")) else "최종안 유지" if c.get("retained") is True else ""
+        meta=[]
+        for k,n in (("subject","측정 대상"),("scope","관측 범위"),("period","관측 시점"),("metric","지표"),("field","원문 필드"),("value","검증 값"),("unit","단위"),("graph_status","온톨로지 관계 확인")):
+            if k in c and c[k] not in (None,"",[],{}):
+                val=c[k]
+                if k=="graph_status":val={"row_bound":"근거 행과 온톨로지 연결 확인","table_only":"테이블 연결 (개별 사실 증명 아님)","no_asserted_binding":"확인된 사실 관계 없음","not_checked":"검토되지 않음"}.get(str(val),val)
+                meta.append(f'<dt>{n}</dt><dd>{e(audit_text(val))}</dd>')
+        citations=audit_links(c.get("evidence_ids"),card_ids)
+        proofs=[]
+        for pr in seq(c.get("proofs")):
+            if not isinstance(pr,dict) or not pr.get("quote"):continue
+            link=audit_links([str(pr.get("card_id",""))],card_ids)
+            proofs.append("<p><b>"+e(audit_text(pr.get("field")))+"</b> "+e(audit_text(pr.get("quote")))+" "+link+"</p>")
+        quote_block=('<details><summary>검증에 사용한 원문 인용</summary>'+"".join(proofs)+'</details>') if proofs else ""
+        group="needs" if code in {"contradicted","insufficient","out_of_scope"} else "supported" if code=="supported" else "other"
+        groups[group].append(f'<article class="audit-claim"><div class="audit-top"><span class="cap">{e(cid)} · {e(where)}</span>{badge(name,color)}{badge(kind) if kind!="미확인" else ""}<small>{e(final_note)}</small></div><p>{e(stmt)}</p>'+('<dl>'+"".join(meta)+'</dl>' if meta else "")+('<p class="audit-why"><b>판정 사유</b>　'+e(" · ".join(dict.fromkeys(rs)))+'</p>' if rs else '<p class="muted">저장된 별도 사유 없음</p>')+('<div class="tags">'+citations+'</div>' if citations else "")+quote_block+'</article>')
+    grouped=[]
+    for key,title in (("needs","상충·근거 불충분"),("supported","근거로 지지된 주장"),("other","가설·기타 평가 대상")):
+        vals=groups[key]
+        if vals:grouped.append(f'<details {"open" if key=="needs" else ""}><summary>{title} ({len(vals)}건)</summary>{"".join(vals)}</details>')
+    return f'<div id="claim-audit"><div class="audit-stats">{"".join(counts)}</div><details class="audit-ledger"><summary>주장별 독립 검증 장부 ({len(entries)}건)</summary><p class="muted">범위·시점 오류에는 상충·불충분 판정이 포함될 수 있습니다. 검토 과정의 모순이나 보류 항목이 최종 사실이라는 뜻이 아니며, 가설은 별도 표시합니다.</p>'+("".join(grouped) or '<p class="muted">기록된 주장 판정 없음</p>')+'</details></div>'
+
+
+def audit_iteration_panel(v, card_ids):
+    records=seq(v.get("retrieval_events") or v.get("iteration_trace") or v.get("retrieval_trace"))
+    history=seq(v.get("history"))
+    if not records and not history:return ""
+    results=[]; previous={}
+    for i,cycle in enumerate(history,1):
+        if not isinstance(cycle,dict):continue
+        claims=[c for c in seq(cycle.get("claims")) if isinstance(c,dict)]
+        counts=" · ".join(title+" "+str(sum(c.get("status")==k for c in claims))+"건" for k,(title,_) in AUDIT_STATUS.items() if any(c.get("status")==k for c in claims))
+        changes=[]
+        for c in claims:
+            cid=c.get("claim_id")
+            if isinstance(cid,str) and cid in previous and previous[cid]!=c.get("status"):
+                changes.append(audit_text(cid)+": "+AUDIT_STATUS.get(previous[cid],("미확인",""))[0]+" → "+AUDIT_STATUS.get(c.get("status"),("미확인",""))[0])
+        previous={c["claim_id"]:c.get("status") for c in claims if isinstance(c.get("claim_id"),str)}
+        results.append(f'<div class="audit-claim"><div class="cap">검증 판정 ROUND {e(audit_text(cycle.get("iteration",i-1)))}</div><p>{e(counts or "판정 없음")}</p>'+('<details><summary>판정 변경 ('+str(len(changes))+'건)</summary>'+bullets(changes)+'</details>' if changes else "")+'</div>')
+    for i, record in enumerate(records,1):
+        if not isinstance(record,dict):continue
+        stage=record.get("iteration",record.get("round",i))
+        details=[]
+        for key,title in (("status","상태"),("reason","수행 사유"),("claim_id","대상 주장"),("target_claim_ids","검토 대상 주장"),("candidates","검색 후보 수"),("query","재검색 질의"),("queries","재검색 질의"),("retrieval_count","추가 조회 수"),("repaired_claim_ids","수정된 주장"),("dropped_claim_ids","제외된 주장"),("unresolved_claim_ids","미해결 주장"),("reverified","재검증")):
+            if key in record and record[key] not in (None,"",[],{}):
+                val=record[key]
+                if isinstance(val,bool):val="확인" if val else "미확인"
+                details.append(f'<dt>{title}</dt><dd>{e(audit_text(val))}</dd>')
+        links=audit_links(record.get("additional_evidence_ids") or record.get("retrieved_ids") or record.get("source_ids") or record.get("evidence_ids"),card_ids)
+        results.append(f'<div class="audit-claim"><div class="cap">ROUND {e(audit_text(stage))}</div><dl>{"".join(details)}</dl>'+('<p><b>추가 근거</b></p><div class="tags">'+links+'</div>' if links else "")+'</div>')
+    return ('<details><summary>재검색 · 수정 · 재검증 기록</summary>'+("".join(results) or '<p class="muted">기록된 추가 검증 사이클 없음</p>')+'</details>')
+
+
+def workflow_panel(data, card_ids=None):
+    card_ids=card_ids or {}
     steps=seq(data.get("workflow_trace")); v=data.get("verification")
     if not steps and not isinstance(v,dict):return ""
-    node_names={"validate_input":"입력·기준일 확인","discover_sources":"근거 신호 탐색","plan_service":"서비스 기획","verify_evidence":"원문·의미 독립 검증","revise_or_abstain":"수정 또는 보류","detect_intent":"의도 확인","route":"경로 선택","discovery":"기회 탐색","retrieve":"근거 검색","plan":"기획안 작성","draft":"초안 작성","generate":"기획안 생성","verify":"근거 검증","verifier":"검증 에이전트","revise":"검토 후 수정","publish":"결과 확정","finalize":"결과 정리"}
-    status_labels={"abstained":"보류","unavailable":"검증 미완료","insufficient":"근거 부족","propose":"제안","ok":"완료","passed":"통과","pass":"통과","warning":"조건부","filtered":"일부 제외","failed":"실패","revised":"수정","abstain":"보류","complete":"완료","completed":"완료","verified":"검증 통과","partial":"조건부"}
+    node_names={"extract_claims":"원자 주장 추출","bind_evidence":"원문·시점·범위 대조","adjudicate_claims":"독립 의미 검증","targeted_retrieval":"문제 주장 대상 재검색","repair_or_abstain":"검증 실패 항목 수정·제외","reverify_final":"최종 문구 및 근거 재검증","decompose_claims":"원자 주장 분해","deterministic_check":"원문·범위·시점 검증","semantic_adjudicate":"의미 독립 판정","targeted_retrieve":"문제 주장 대상 재검색","repair":"근거 기반 수정·삭제","reverify":"수정안 재검증","final_gate":"최종 적격 판정","validate_input":"입력·기준일 확인","discover_sources":"근거 신호 탐색","plan_service":"서비스 기획","verify_evidence":"원문·의미 독립 검증","revise_or_abstain":"수정 또는 보류","detect_intent":"의도 확인","route":"경로 선택","discovery":"기회 탐색","retrieve":"근거 검색","plan":"기획안 작성","draft":"초안 작성","generate":"기획안 생성","verify":"근거 검증","verifier":"검증 에이전트","revise":"검토 후 수정","publish":"결과 확정","finalize":"결과 정리"}
+    status_labels={"issues":"문제 발견","repaired":"수정 완료","unchanged":"수정 없음","abstained":"보류","unavailable":"검증 미완료","insufficient":"근거 부족","propose":"제안","ok":"완료","passed":"통과","pass":"통과","warning":"조건부","filtered":"일부 제외","failed":"실패","revised":"수정","abstain":"보류","complete":"완료","completed":"완료","verified":"검증 통과","partial":"조건부"}
     rows=[]
     for i,step in enumerate(steps,1):
         if not isinstance(step,dict):continue
         raw=label(step.get("node"));status=label(step.get("status"));detail=step.get("detail")
-        detail=detail if isinstance(detail,(str,int,float)) else ""
+        detail=audit_text(detail) if isinstance(detail,(str,int,float)) else ""
         rows.append(f'<li><span class="cap">NODE {i:02d}</span><b title="{e(raw)}">{e(node_names.get(raw,raw))}</b>{badge(status_labels.get(status,status))}<small>{e(detail)}</small></li>')
     check=""
     if isinstance(v,dict):
         st=label(v.get("status")); count=v.get("checked_claim_count");rm=v.get("removed_claims",[])
         nr=len(rm) if isinstance(rm,list) else rm
-        check=f'<p><b>검증 결과</b>　{e(status_labels.get(st,st))} · 확인한 주장 {e(label(count))}개 · 제외 {e(label(nr))}개</p>'
+        check=f'<p><b>검증 결과</b>　{e(status_labels.get(st,st))} · 확인한 사실 주장 {e(label(count))}개 · 제외 {e(label(nr))}개</p>'
         issues=v.get("issues") or []
-        if issues:check+='<details><summary>확인할 사항</summary>'+bullets(issues)+'</details>'
-    return f'<section id="workflow" class="panel report"><div class="cap">AGENT / LANGGRAPH</div><h2>에이전트 검증 기록</h2><p class="muted">실제로 실행된 단계와 점검 결과입니다. 모델의 내부 추론이나 준법 인증이 아닙니다.</p><ol class="workflow">{"".join(rows)}</ol>{check}</section>'
+        issue_notes=[]
+        for issue in seq(issues):
+            if not isinstance(issue,dict):continue
+            who=audit_text(issue.get("claim_id") or issue.get("section"))
+            reason=audit_text(issue.get("reason"))
+            codes=[AUDIT_REASON.get(k,audit_text(k)) for k in seq(issue.get("reason_codes")) if isinstance(k,str)]
+            issue_notes.append(who+" · "+reason+(" ("+" / ".join(codes)+")" if codes else ""))
+        if issue_notes:check+='<details><summary>확인할 사항</summary>'+bullets(issue_notes)+'</details>'
+    version=v.get("version") if isinstance(v,dict) else None
+    v2=isinstance(v,dict) and str(version or "").startswith("2")
+    audit=""
+    if v2:
+        metadata=[]
+        for k,caption in (("verifier_calls","독립 확인 호출"),("retrieval_count","추가 검색 수"),("iterations","검증 반복")):
+            val=v.get(k)
+            if isinstance(val,list):val=len(val)
+            if isinstance(val,int) and not isinstance(val,bool):metadata.append(badge(caption+" "+str(val)+"회"))
+        if isinstance(v.get("final_reverified"),bool):
+            metadata.append(badge("최종 재검증 완료 · 유지 문구/원문 무결성" if v["final_reverified"] else "최종 재검증 미확인"))
+        semantic={"completed":"독립 의미 검증 완료","not_run":"독립 의미 검증 미실행","unavailable":"독립 의미 검증 미완료"}
+        if v.get("semantic_review") in semantic:metadata.append(badge(semantic[v["semantic_review"]]))
+        if metadata:check+='<div class="tags">'+"".join(metadata)+'</div>'
+        if isinstance(v.get("final_reverified"),bool):check+='<p class="muted">최종 재검증은 유지한 문구와 원문 근거의 무결성 검사입니다. 초기 모든 주장을 지지하거나 독립 의미 검증의 성공을 보증하지 않습니다.</p>'
+        limits=v.get("review_limits")
+        if isinstance(limits,dict):
+            named={"max_iterations":"최대 반복","max_focused_queries":"최대 재검색","max_verifier_calls":"최대 검증 호출","max_output_tokens_per_verifier_call":"호출당 출력 토큰 상한"}
+            bound=[named[k]+": "+str(limits[k]) for k in named if k in limits and isinstance(limits[k],int)]
+            if bound:check+='<p class="muted">실행 상한 · '+e(" / ".join(bound))+'</p>'
+        elif isinstance(limits,str):check+='<p class="muted">'+e(audit_text(limits))+'</p>'
+        check+='<p class="muted">최종 원문 대조 사실 '+e(label(v.get("verified_claim_count")))+'개 · 장부 총 '+str(len(seq(v.get("claim_ledger"))))+'개</p>'
+        audit=claim_audit_panel(v,card_ids)+audit_iteration_panel(v,card_ids)
+    else:
+        check+='<p class="muted">이전 검증 형식(v1). 주장별 판정 장부나 재검색 반복 기록은 이 결과에 저장되지 않았습니다.</p>'
+    ver_label="검증기 v"+str(version) if v2 else "이전 검증 기록 · v1"
+    nodes=f'<ol class="workflow">{"".join(rows)}</ol>'
+    path_html=(f'<details><summary>실행된 노드 경로 ({len(rows)}단계)</summary>{nodes}</details>' if v2 else '<h3>실행된 노드 경로</h3>'+nodes)
+    return f'<section id="workflow" class="panel report"><div class="cap">AGENT / LANGGRAPH · {e(ver_label)}</div><h2>에이전트 검증 기록</h2><p class="muted">실제로 실행된 단계와 점검 결과입니다. 모델의 내부 추론이나 준법 인증이 아닙니다.</p>{check}{audit}{path_html}</section>'
+
 
 
 def discovery_document(data, card_ids):
@@ -210,7 +362,16 @@ def markdown_memo(req,data):
     if isinstance(v,dict):
         statuses={"passed":"통과","partial":"조건부","abstained":"보류","unavailable":"검증 미완료"}
         state={"propose":"제안","partial":"조건부 제안","abstain":"근거 부족으로 보류"}
-        out+=["","## 검증 결과","기획 상태: "+state.get(data.get("decision"),"미확인"),"검증 상태: "+statuses.get(v.get("status"),"미확인"),"원문 대조 주장 수: "+md_text(v.get("checked_claim_count"))]
+        v2=str(v.get("version","")).startswith("2")
+        out+=["","## 검증 결과","기획 상태: "+state.get(data.get("decision"),"미확인"),"검증 상태: "+statuses.get(v.get("status"),"미확인"),("검토 사실 주장 수: " if v2 else "원문 대조 주장 수: ")+md_text(v.get("checked_claim_count"))]
+        if v2:
+            ledger=[c for c in seq(v.get("claim_ledger")) if isinstance(c,dict)]
+            out+=["검증기 버전: "+md_text(v.get("version")), "최종 장부 판정: "+" / ".join(title+" "+str(sum(c.get("status")==k for c in ledger))+"건" for k,(title,_) in AUDIT_STATUS.items() if any(c.get("status")==k for c in ledger))]
+            for key,title in (("iterations","검증 반복"),("retrieval_count","추가 검색"),("verifier_calls","검증기 호출")):
+                val=v.get(key)
+                if isinstance(val,int):out.append(title+": "+str(val)+"회")
+            if isinstance(v.get("final_reverified"),bool):out.append("최종 재검증: "+("완료 (유지한 문구·원문 무결성)" if v["final_reverified"] else "미확인"))
+        else:out.append("이전 검증 형식(v1)으로, 검증기 v2의 장부는 저장되지 않았습니다.")
         for issue in seq(v.get("issues")):
             if isinstance(issue,dict):out.append("- 확인 사항: "+md_text(issue.get("reason")))
         if data.get("abstention_reason"):out.append("- 보류 사유: "+md_text(data["abstention_reason"]))
@@ -270,7 +431,7 @@ def result(req, arm, result, archived="", memo_url=""):
     review="".join(f'<details><summary>{title}</summary>{bullets(trace.get(k))}</details>' for k,title in [('retrieved_ids','조회된 근거 ID'),('graph_paths','실제 조회 경로'),('review_flags','규칙 검토 결과'),('events','실행 이벤트')])
     is_discovery=req.get("mode")=="discovery"
     design=discovery_document(result,ids) if is_discovery else f'''<section id="ideas" class="panel report"><div class="cap">01 / DESIGN OPTIONS</div><h2>제안 대안</h2>{('<p class="warn">'+esc("abstention_reason")+'</p>') if result.get("abstention_reason") else ''}<div class="two">{''.join(alts) or '<p class="muted">확정할 수 있는 대안이 없습니다.</p>'}</div>{('<p><b>선택 및 근거</b>　'+esc("selected")+' · '+esc("selection_reason")+'</p>') if result.get("selected") or result.get("selection_reason") else ''}</section>'''
-    workflow=workflow_panel(result)
+    workflow=workflow_panel(result,ids)
     download=(f'<a class="button" href="{e(memo_url)}" download>기획서 .md 저장 ↓</a> <a class="button" href="{e(memo_url[:-3]+".pdf")}" download>기획서 PDF 저장 ↓</a>') if is_discovery and memo_url and result.get("planning_document") else ""
     return shell("기획 결과",f'''<div class="crumb"><a href="/">WORKSPACE</a> <span>/</span> PLANNING REPORT</div><div class="hero compact"><div class="kicker"><span class="tick"></span>{"트렌드 기반 자동 기획서" if is_discovery else "기획 결과"}</div><h1>{e((result.get("planning_document") or {}).get("service_name") or dt) if is_discovery else e(dt)}</h1><p>{esc("summary")}</p><div class="tags">{badge(archived) if archived else ""}{badge(dt) if is_discovery else ""}{badge("트렌드 기반 단일 기획서" if is_discovery else "신규 서비스" if req['mode']=='new' else "기존 서비스 개선")}{badge(req["as_of"]+" 기준")}{badge(ARMS[arm])}{badge(model_label)}{badge("니즈 미지정 · 가설 탐색") if req.get("need")==GENERIC_NEED else ""}</div></div>
     <nav class="jump" aria-label="결과 목차"><a href="#ideas">{"기획서" if is_discovery else "제안 대안"}</a><a href="#claims">사실과 가설</a><a href="#sources">근거 카드 {len(cards)}</a><a href="#review">검증 계획</a>{'<a href="#workflow">검증 에이전트</a>' if workflow else ""}</nav>
@@ -365,7 +526,7 @@ def evaluation(data, comparison="", *, original=None, alternate=None, unit_audit
 
 STYLE = """
 :root{color-scheme:light;--ink:#142b2e;--muted:#546867;--teal:#066d61;--line:#d5dfdc;--canvas:#f5f7f2;--paper:#fff;--lime:#c8f996;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
-*{box-sizing:border-box}html{scroll-padding-top:20px}body{margin:0;background:var(--canvas);color:var(--ink);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans CJK KR",sans-serif;word-break:keep-all;overflow-wrap:anywhere}a{color:var(--teal);text-decoration:underline;text-underline-offset:3px}a:hover{color:#03493f}a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:3px solid #367cce;outline-offset:4px}header{background:#fff;border-bottom:1px solid var(--line)}.bar,main,footer{max-width:1210px;margin:auto}.bar{min-height:76px;display:flex;align-items:center;gap:clamp(24px,5vw,88px);padding:0 36px}.brand{font-size:23px;font-weight:750;letter-spacing:-1.3px;display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none}.mark{width:35px;height:35px;display:grid;place-items:center;border-radius:10px 4px 10px 4px;background:var(--ink);color:var(--lime);font:bold 26px/1 Georgia,serif;font-style:italic}.bar nav{display:flex;align-self:stretch;gap:26px}.bar nav a{display:flex;align-items:center;text-decoration:none;color:#586967;font-weight:600;font-size:14px;border-bottom:2px solid transparent;padding-top:2px}.bar nav a[aria-current=page]{border-color:var(--teal);color:var(--teal)}.local{margin-left:auto;font-size:12px;white-space:nowrap;color:var(--muted)}.local i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#378260;margin-right:6px}main{padding:32px 36px 60px}.crumb,.cap{font:600 11px/1.5 var(--mono);letter-spacing:1.4px;color:var(--muted)}.crumb span,.cap span{margin:0 6px;color:#6a8f82}.crumb a{text-decoration:none}.hero{padding:39px 0 33px}.kicker{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:680;color:var(--teal);letter-spacing:.05em}.tick{width:19px;height:3px;background:var(--teal)}h1,h2,h3,p{margin:0}h1{font-size:clamp(34px,4.4vw,59px);letter-spacing:-.065em;line-height:1.13;margin:13px 0 14px;font-weight:730}h2{font-size:clamp(23px,2.5vw,33px);line-height:1.3;letter-spacing:-.055em;margin:8px 0 20px}h3{font-size:21px;line-height:1.4;letter-spacing:-.04em;margin:8px 0 12px}p{margin:8px 0 12px;line-height:1.68}.hero p{max-width:760px;color:var(--muted);margin-bottom:0}.compact{padding-top:30px}.small{display:none}.columns{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(250px,1fr);gap:20px;align-items:start}.panel{border:1px solid var(--line);border-radius:16px;background:var(--paper);padding:clamp(20px,2.7vw,34px)}.panel+.panel,.report+.report{margin-top:18px}aside{min-width:0}aside>.panel+.panel{margin-top:16px}.form-panel h2{margin-bottom:24px}.dark{background:#143b36;color:#f4fff8;border-color:#143b36}.dark .cap{color:var(--lime)}.dark h2{font-size:32px;margin:15px 0 20px}.steps{counter-reset:step;list-style:none;padding:0;margin:0}.steps li{position:relative;display:grid;grid-template-columns:30px 1fr;gap:0 10px;padding:9px 0;counter-increment:step}.steps li:before{content:counter(step,decimal-leading-zero);font:12px/23px var(--mono);justify-self:start;color:var(--lime)}.steps b{line-height:1.5}.steps span{grid-column:2;font-size:13px;color:#ccddd4}.button+.report{margin-top:12px}.doc-part{border-bottom:1px solid var(--line);padding:4px 0 8px}.workflow{padding:0;list-style:none}.workflow li{background:#f6f8f4;border:1px solid var(--line);border-radius:8px;padding:9px 12px;margin:5px 0;display:flex;align-items:center;flex-wrap:wrap;gap:9px}.workflow small{flex-basis:100%}.routes{list-style:none;padding:0}.routes li{margin:8px 0;padding:12px;background:#f5f8f5;border:1px solid var(--line);border-radius:8px}.nodes{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:5px}.nodes b{background:#e5efe9;color:#1e4f40;border-radius:6px;padding:3px 8px;font-size:13px}.nodes span{font:12px/1.5 var(--mono);color:var(--muted)}.compare{margin-top:20px}.statusline{margin-top:12px;display:flex;flex-wrap:wrap;gap:5px}.examples h3{margin:9px 0 3px}.examples>p{font-size:13px}.examples a{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);color:var(--ink);text-decoration:none;font-weight:600;padding:12px 0}.examples a span{color:var(--teal)}.muted,small{color:var(--muted)}small{font-size:12px}form fieldset{border:0;padding:0;margin:0 0 14px}legend,.field label{font-size:14px;font-weight:650}legend{padding:0;margin-bottom:6px}.modes{display:flex;gap:9px}.modes label{border:1px solid var(--line);border-radius:7px;flex:1;padding:8px 10px;cursor:pointer;font-size:14px}.modes label:has(input:checked){background:#e8f2ed;border-color:#6c9c89;color:#134c3f}.modes input{accent-color:var(--teal);margin:0 4px 0 0}.field{display:flex;flex-direction:column;gap:5px;margin:13px 0}.field em{font-size:10px;color:var(--teal);font-style:normal;font-weight:600;margin-left:4px}input:not([type=radio],[type=hidden]),textarea,select{border:1px solid #abbbb4;background:#fff;color:var(--ink);border-radius:7px;font:inherit;font-size:15px;line-height:1.5;padding:9px 11px;width:100%;min-width:0}textarea{resize:vertical;min-height:78px}.two,.guide{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.guide{grid-template-columns:repeat(3,minmax(0,1fr))}.guide .panel+.panel{margin-top:0}form:has(#mode-new:checked) .redesign{display:none}.redesign{background:#f5f8f5;border-left:3px solid var(--teal);padding:1px 14px}.action{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:20px}button,.button{padding:11px 18px;border:0;border-radius:7px;background:var(--teal);color:white;text-decoration:none;font:inherit;font-weight:650;cursor:pointer;display:inline-block}button:hover,.button:hover{color:white;background:#045349}button span{margin-left:14px}details{border-top:1px solid var(--line);padding:9px 0}summary{cursor:pointer;font-size:14px;font-weight:610;padding:3px 0}summary small{font-weight:400;margin-left:5px}.tags,.jump{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}.badge{display:inline-block;border:1px solid #c8dcd3;background:#edf4ef;color:#245644;border-radius:99px;font-size:12px;padding:2px 8px}.jump{margin:0 0 18px;gap:8px 20px}.jump a{font-weight:600;font-size:14px}.report>.cap{margin-bottom:4px}.alternative,.claim,.evidence{padding:16px;border:1px solid var(--line);border-radius:10px;min-width:0}.alternative{background:#f7f9f4}.report h3{margin-top:18px}.alternative h3,.evidence h3{margin-top:8px}.claim+.claim,.evidence+.evidence{margin-top:10px}.claim p,.evidence p{white-space:pre-line}.cite,.source{display:inline-block;font-size:13px;margin-right:6px;font-weight:600}.evidence:target{outline:3px solid var(--teal)}dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;font-size:14px}dt{font-weight:600;color:var(--muted)}dd{margin:0}.alert,.warn{background:#ffefd5;color:#694317;border:1px solid #dca955;border-radius:8px;padding:12px 16px;margin:0 0 18px}.lone{margin:32px 0}.lone h1{font-size:34px}.report+.button{margin-top:18px}.scroll{overflow:auto;margin:16px 0}table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap}th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right}th:first-child{text-align:left}thead{color:#24493f;background:#ebf2eb}thead small{font-weight:normal}footer{border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;padding:20px 36px 32px;font-size:12px;color:var(--muted)}footer b{color:var(--ink);margin-right:11px}.skip{position:absolute;top:-90px;left:10px;background:white;padding:7px;z-index:2}.skip:focus{top:10px}
+*{box-sizing:border-box}html{scroll-padding-top:20px}body{margin:0;background:var(--canvas);color:var(--ink);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans CJK KR",sans-serif;word-break:keep-all;overflow-wrap:anywhere}a{color:var(--teal);text-decoration:underline;text-underline-offset:3px}a:hover{color:#03493f}a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:3px solid #367cce;outline-offset:4px}header{background:#fff;border-bottom:1px solid var(--line)}.bar,main,footer{max-width:1210px;margin:auto}.bar{min-height:76px;display:flex;align-items:center;gap:clamp(24px,5vw,88px);padding:0 36px}.brand{font-size:23px;font-weight:750;letter-spacing:-1.3px;display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none}.mark{width:35px;height:35px;display:grid;place-items:center;border-radius:10px 4px 10px 4px;background:var(--ink);color:var(--lime);font:bold 26px/1 Georgia,serif;font-style:italic}.bar nav{display:flex;align-self:stretch;gap:26px}.bar nav a{display:flex;align-items:center;text-decoration:none;color:#586967;font-weight:600;font-size:14px;border-bottom:2px solid transparent;padding-top:2px}.bar nav a[aria-current=page]{border-color:var(--teal);color:var(--teal)}.local{margin-left:auto;font-size:12px;white-space:nowrap;color:var(--muted)}.local i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#378260;margin-right:6px}main{padding:32px 36px 60px}.crumb,.cap{font:600 11px/1.5 var(--mono);letter-spacing:1.4px;color:var(--muted)}.crumb span,.cap span{margin:0 6px;color:#6a8f82}.crumb a{text-decoration:none}.hero{padding:39px 0 33px}.kicker{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:680;color:var(--teal);letter-spacing:.05em}.tick{width:19px;height:3px;background:var(--teal)}h1,h2,h3,p{margin:0}h1{font-size:clamp(34px,4.4vw,59px);letter-spacing:-.065em;line-height:1.13;margin:13px 0 14px;font-weight:730}h2{font-size:clamp(23px,2.5vw,33px);line-height:1.3;letter-spacing:-.055em;margin:8px 0 20px}h3{font-size:21px;line-height:1.4;letter-spacing:-.04em;margin:8px 0 12px}p{margin:8px 0 12px;line-height:1.68}.hero p{max-width:760px;color:var(--muted);margin-bottom:0}.compact{padding-top:30px}.small{display:none}.columns{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(250px,1fr);gap:20px;align-items:start}.panel{border:1px solid var(--line);border-radius:16px;background:var(--paper);padding:clamp(20px,2.7vw,34px)}.panel+.panel,.report+.report{margin-top:18px}aside{min-width:0}aside>.panel+.panel{margin-top:16px}.form-panel h2{margin-bottom:24px}.dark{background:#143b36;color:#f4fff8;border-color:#143b36}.dark .cap{color:var(--lime)}.dark h2{font-size:32px;margin:15px 0 20px}.steps{counter-reset:step;list-style:none;padding:0;margin:0}.steps li{position:relative;display:grid;grid-template-columns:30px 1fr;gap:0 10px;padding:9px 0;counter-increment:step}.steps li:before{content:counter(step,decimal-leading-zero);font:12px/23px var(--mono);justify-self:start;color:var(--lime)}.steps b{line-height:1.5}.steps span{grid-column:2;font-size:13px;color:#ccddd4}.button+.report{margin-top:12px}.doc-part{border-bottom:1px solid var(--line);padding:4px 0 8px}.audit-stats{display:flex;flex-wrap:wrap;gap:9px;margin:12px 0 16px}.audit-stat{border:1px solid var(--line);border-radius:9px;background:#f4f7f3;padding:7px 11px;min-width:104px;display:flex;flex-direction:column}.audit-stat b{font-size:22px;line-height:1.3}.audit-claim{border:1px solid var(--line);border-radius:9px;margin:8px 0 12px;padding:12px}.audit-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.audit-why{font-size:14px}.audit-good{color:#175b42;background:#e8f5eb;border-color:#b8d9c6}.audit-bad{color:#9c3327;background:#fff0ef;border-color:#ebc0ba}.audit-warn{color:#815613;background:#fff6df;border-color:#e6d39c}.audit-neutral{color:#455a70;background:#eef2f7;border-color:#cbd7e3}.workflow{padding:0;list-style:none}.workflow li{background:#f6f8f4;border:1px solid var(--line);border-radius:8px;padding:9px 12px;margin:5px 0;display:flex;align-items:center;flex-wrap:wrap;gap:9px}.workflow small{flex-basis:100%}.routes{list-style:none;padding:0}.routes li{margin:8px 0;padding:12px;background:#f5f8f5;border:1px solid var(--line);border-radius:8px}.nodes{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:5px}.nodes b{background:#e5efe9;color:#1e4f40;border-radius:6px;padding:3px 8px;font-size:13px}.nodes span{font:12px/1.5 var(--mono);color:var(--muted)}.compare{margin-top:20px}.statusline{margin-top:12px;display:flex;flex-wrap:wrap;gap:5px}.examples h3{margin:9px 0 3px}.examples>p{font-size:13px}.examples a{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);color:var(--ink);text-decoration:none;font-weight:600;padding:12px 0}.examples a span{color:var(--teal)}.muted,small{color:var(--muted)}small{font-size:12px}form fieldset{border:0;padding:0;margin:0 0 14px}legend,.field label{font-size:14px;font-weight:650}legend{padding:0;margin-bottom:6px}.modes{display:flex;gap:9px}.modes label{border:1px solid var(--line);border-radius:7px;flex:1;padding:8px 10px;cursor:pointer;font-size:14px}.modes label:has(input:checked){background:#e8f2ed;border-color:#6c9c89;color:#134c3f}.modes input{accent-color:var(--teal);margin:0 4px 0 0}.field{display:flex;flex-direction:column;gap:5px;margin:13px 0}.field em{font-size:10px;color:var(--teal);font-style:normal;font-weight:600;margin-left:4px}input:not([type=radio],[type=hidden]),textarea,select{border:1px solid #abbbb4;background:#fff;color:var(--ink);border-radius:7px;font:inherit;font-size:15px;line-height:1.5;padding:9px 11px;width:100%;min-width:0}textarea{resize:vertical;min-height:78px}.two,.guide{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.guide{grid-template-columns:repeat(3,minmax(0,1fr))}.guide .panel+.panel{margin-top:0}form:has(#mode-new:checked) .redesign{display:none}.redesign{background:#f5f8f5;border-left:3px solid var(--teal);padding:1px 14px}.action{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:20px}button,.button{padding:11px 18px;border:0;border-radius:7px;background:var(--teal);color:white;text-decoration:none;font:inherit;font-weight:650;cursor:pointer;display:inline-block}button:hover,.button:hover{color:white;background:#045349}button span{margin-left:14px}details{border-top:1px solid var(--line);padding:9px 0}summary{cursor:pointer;font-size:14px;font-weight:610;padding:3px 0}summary small{font-weight:400;margin-left:5px}.tags,.jump{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}.badge{display:inline-block;border:1px solid #c8dcd3;background:#edf4ef;color:#245644;border-radius:99px;font-size:12px;padding:2px 8px}.jump{margin:0 0 18px;gap:8px 20px}.jump a{font-weight:600;font-size:14px}.report>.cap{margin-bottom:4px}.alternative,.claim,.evidence{padding:16px;border:1px solid var(--line);border-radius:10px;min-width:0}.alternative{background:#f7f9f4}.report h3{margin-top:18px}.alternative h3,.evidence h3{margin-top:8px}.claim+.claim,.evidence+.evidence{margin-top:10px}.claim p,.evidence p{white-space:pre-line}.cite,.source{display:inline-block;font-size:13px;margin-right:6px;font-weight:600}.evidence:target{outline:3px solid var(--teal)}dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;font-size:14px}dt{font-weight:600;color:var(--muted)}dd{margin:0}.alert,.warn{background:#ffefd5;color:#694317;border:1px solid #dca955;border-radius:8px;padding:12px 16px;margin:0 0 18px}.lone{margin:32px 0}.lone h1{font-size:34px}.report+.button{margin-top:18px}.scroll{overflow:auto;margin:16px 0}table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap}th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right}th:first-child{text-align:left}thead{color:#24493f;background:#ebf2eb}thead small{font-weight:normal}footer{border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;padding:20px 36px 32px;font-size:12px;color:var(--muted)}footer b{color:var(--ink);margin-right:11px}.skip{position:absolute;top:-90px;left:10px;background:white;padding:7px;z-index:2}.skip:focus{top:10px}
 @media(max-width:760px){.bar{min-height:62px;flex-wrap:wrap;gap:10px 16px;padding:9px 16px 0}.brand{font-size:20px}.mark{width:30px;height:30px;font-size:23px}.bar nav{margin-left:auto;gap:13px}.bar nav a{min-height:44px;font-size:13px}.local{display:none}main{padding:22px 16px 40px}.hero{padding:24px 0}.columns,.guide{grid-template-columns:minmax(0,1fr)}.small{display:none}.panel{padding:19px}.dark h2 br{display:none}.two{gap:10px}.report .two{grid-template-columns:minmax(0,1fr)}.guide{gap:12px}.action{align-items:flex-start;flex-direction:column}footer{padding:16px;flex-direction:column;align-items:flex-start}dl{grid-template-columns:minmax(0,105px) minmax(0,1fr);gap:7px}}
 @media(max-width:440px){.small{display:block}.two{grid-template-columns:minmax(0,1fr);gap:0}.modes label{font-size:13px}.bar nav{gap:10px}.brand{gap:6px}.hero h1{font-size:36px}}
 @media print{header,.jump,footer,.button,.skip{display:none}main{max-width:none;padding:0}.panel{border-color:#ccc}.claim,.alternative,.evidence{break-inside:avoid}.report+.report{margin-top:10px}}

@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape, quoteattr
 
-from .ui import label, safe_url, seq
+from .ui import AUDIT_STATUS, label, safe_url, seq
 
 # Explicit local font overrides support other OSes without bundling a proprietary font.
 FONT = "FinOntoliKorean"
@@ -143,7 +143,15 @@ def build_pdf(req, result):
 
     story += [PageBreak(),p("FINANCIAL SERVICE PROPOSAL / SUPPORT","eyebrow"),p("근거 장부","title")]
     v=result.get("verification") or {}
-    story.append(p(f"원문 대조 주장 {v.get('checked_claim_count',len(facts))}개 · 최종 사실 {len(facts)}개 · 인용 근거 {len(refs)}개 (조회 근거 {len(cards)}개)","sub"))
+    v2=str(v.get("version","")).startswith("2")
+    story.append(p(f"{'검토 사실 주장' if v2 else '원문 대조 주장'} {v.get('checked_claim_count',len(facts))}개 · 최종 사실 {len(facts)}개 · 인용 근거 {len(refs)}개 (조회 근거 {len(cards)}개)","sub"))
+    if v2:
+        ledger=[c for c in seq(v.get("claim_ledger")) if isinstance(c,dict)]
+        counts=" / ".join(title+" "+str(sum(c.get("status")==k for c in ledger))+"건" for k,(title,_) in AUDIT_STATUS.items() if any(c.get("status")==k for c in ledger))
+        story.append(p("검증기 v"+str(v.get("version"))+" · 검토 장부 판정: "+(counts or "기록 없음"),"small"))
+        metrics=[title+" "+str(v[key])+"회" for key,title in (("iterations","검증 반복"),("retrieval_count","재검색"),("verifier_calls","검증기 호출")) if isinstance(v.get(key),int)]
+        if isinstance(v.get("final_reverified"),bool):metrics.append("최종 재검증 "+("완료(유지 문구·원문 무결성)" if v["final_reverified"] else "미확인"))
+        if metrics:story.append(p(" · ".join(metrics),"small"))
     story.append(p("아래는 실제 생성한 기획서의 확인된 사실입니다. 특정 상품 만족도, 고객 효과 또는 서비스 실제 운영을 증명하지는 않습니다. 각 번호가 해당 근거의 관측 범위와 원문을 연결합니다.","small"))
     for id, claims in refs.items():
         card=cards[id]

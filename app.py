@@ -161,9 +161,12 @@ def eval_case_comparison(q, full=False):
     return ui.compare_cases(sorted(available), case, left, right, reports, question)
 
 
-def discovery_example():
+def discovery_example(version=None):
     """Optional, explicitly named local artifact produced by a completed live workflow."""
-    path=ROOT/"data/runtime/discovery_live.json"
+    if version is None:
+        return discovery_example("v2") or discovery_example("v1")
+    if version not in ("v1","v2"):return None
+    path=ROOT/"data/runtime"/("discovery_v2_live.json" if version=="v2" else "discovery_live.json")
     try:
         if not path.is_file() or path.is_symlink() or path.stat().st_size>6000000:return None
         obj=json.loads(path.read_text(encoding="utf-8"))
@@ -172,6 +175,9 @@ def discovery_example():
         if not isinstance(out,dict) or out.get("mode")!="discovery" or not isinstance(out.get("workflow_trace"),list):return None
         if out.get("decision") not in {"propose","partial","abstain"} or out.get("arm","O-R1") not in ui.ARMS:return None
         date.fromisoformat(str(out.get("as_of","")))
+        verification=out.get("verification") or {}
+        is_v2=isinstance(verification,dict) and str(verification.get("version","")).startswith("2")
+        if (version=="v2")!=is_v2:return None
         return out
     except (OSError,ValueError,TypeError):
         return None
@@ -219,9 +225,11 @@ class Handler(BaseHTTPRequestHandler):
         if path.path == "/":
             return self.reply(ui.compose(TOKEN, ui.PRESETS.get(q.get("example", [""])[0], {}), service_status=service_status()))
         if path.path == "/discover":
-            return self.reply(ui.discover(TOKEN,service_status=service_status(),has_example=bool(discovery_example())))
-        if path.path in {"/discover/example","/discover/example/memo.md","/discover/example/memo.pdf"}:
-            answer=discovery_example()
+            return self.reply(ui.discover(TOKEN,service_status=service_status(),has_example=bool(discovery_example()),has_v2=bool(discovery_example("v2")),has_v1=bool(discovery_example("v1"))))
+        example_route=re.fullmatch(r"/discover/example(?:/(v1|v2))?(?:/memo\.(md|pdf))?",path.path)
+        if example_route:
+            requested_version=example_route.group(1)
+            answer=discovery_example(requested_version)
             if not answer:return self.reply(ui.notice("실행 예시가 없습니다","이 로컬 설치에 완료된 트렌드 기획 예시가 없습니다."),404)
             req={"mode":"discovery","as_of":answer["as_of"]}
             if path.path.endswith("/memo.pdf"):
@@ -229,7 +237,8 @@ class Handler(BaseHTTPRequestHandler):
             if path.path.endswith("/memo.md"):
                 md=ui.markdown_memo(req,answer)
                 return self.reply(md,mime="text/markdown; charset=utf-8",download=True) if md else self.reply("저장할 문서가 없습니다.",404)
-            return self.reply(ui.result(req,answer.get("arm","O-R1"),answer,archived="이전에 실제 생성한 예시 · 재호출 없음",memo_url="/discover/example/memo.md"))
+            prefix="/discover/example"+("/"+requested_version if requested_version else "")
+            return self.reply(ui.result(req,answer.get("arm","O-R1"),answer,archived="이전에 실제 생성한 예시 · 재호출 없음",memo_url=prefix+"/memo.md"))
         if path.path == "/evaluation/report":
             rendered=eval_case_comparison(q,full=True)
             return self.reply(rendered or ui.notice("평가 결과가 없습니다", "완료된 로컬 평가 결과에서 과제와 조건을 골라 주세요."), 200 if rendered else 404)
