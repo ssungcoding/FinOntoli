@@ -184,10 +184,10 @@ class Handler(BaseHTTPRequestHandler):
     def local_host(self):
         return self.headers.get("Host", "") in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
     def reply(self, payload, status=200, mime="text/html; charset=utf-8", download=False):
-        raw = payload.encode("utf-8")
+        raw = payload if isinstance(payload,bytes) else payload.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        if download:self.send_header("Content-Disposition",'attachment; filename="FinOntoli-service-plan.md"')
+        if download:self.send_header("Content-Disposition",'attachment; filename="FinOntoli-service-plan.'+("pdf" if mime=="application/pdf" else "md")+'"')
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -198,6 +198,15 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
         except (BrokenPipeError, ConnectionResetError):
             pass
+    def pdf_reply(self,req,data):
+        if req.get("mode")!="discovery" or not data.get("planning_document"):
+            return self.reply("저장할 기획서가 없습니다.",404)
+        try:
+            from finontoli.pdf_export import build_pdf
+            raw=build_pdf(req,data)
+        except Exception:
+            return self.reply("PDF를 만들지 못했습니다. 로컬 PDF 의존성과 한국어 폰트를 확인해 주세요.",503)
+        return self.reply(raw,mime="application/pdf",download=True)
     def do_GET(self):
         if not self.local_host():
             return self.reply("로컬 주소로 열어 주세요.", 403)
@@ -211,10 +220,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(ui.compose(TOKEN, ui.PRESETS.get(q.get("example", [""])[0], {}), service_status=service_status()))
         if path.path == "/discover":
             return self.reply(ui.discover(TOKEN,service_status=service_status(),has_example=bool(discovery_example())))
-        if path.path in {"/discover/example","/discover/example/memo.md"}:
+        if path.path in {"/discover/example","/discover/example/memo.md","/discover/example/memo.pdf"}:
             answer=discovery_example()
             if not answer:return self.reply(ui.notice("실행 예시가 없습니다","이 로컬 설치에 완료된 트렌드 기획 예시가 없습니다."),404)
             req={"mode":"discovery","as_of":answer["as_of"]}
+            if path.path.endswith("/memo.pdf"):
+                return self.pdf_reply(req,answer)
             if path.path.endswith("/memo.md"):
                 md=ui.markdown_memo(req,answer)
                 return self.reply(md,mime="text/markdown; charset=utf-8",download=True) if md else self.reply("저장할 문서가 없습니다.",404)
@@ -232,10 +243,13 @@ class Handler(BaseHTTPRequestHandler):
         if path.path.startswith("/result/"):
             tail=path.path[8:]
             is_memo=tail.endswith("/memo.md")
-            token=tail[:-8] if is_memo else tail
+            is_pdf=tail.endswith("/memo.pdf")
+            token=tail[:-9] if is_pdf else tail[:-8] if is_memo else tail
             value=recalled(token) if re.fullmatch(r"[A-Za-z0-9_-]+",token) else None
             if value:
                 req,arm,data=value
+                if is_pdf:
+                    return self.pdf_reply(req,data)
                 if is_memo:
                     memo=ui.markdown_memo(req,data) if req.get("mode")=="discovery" else ""
                     return self.reply(memo,mime="text/markdown; charset=utf-8",download=True) if memo else self.reply("저장할 기획서가 없습니다.",404)
