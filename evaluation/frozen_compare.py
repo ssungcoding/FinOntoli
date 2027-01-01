@@ -50,7 +50,8 @@ def cases(dataset,fresh_set=None):
 fc.cases=cases
 
 def helper_lock():
-    return {"driver_sha":sc.digest(DRIVER),"seed_helper_sha":sc.digest(HELPER)}
+    from finontoli import corpus
+    return {"driver_sha":sc.digest(DRIVER),"seed_helper_sha":sc.digest(HELPER),"legal_record_source_sha":sc.digest(corpus.view_dir()/"sem_legal_provisions.csv")}
 
 def seed_folder(args):
     return group_dir(args)/"common_seeds"
@@ -91,7 +92,7 @@ def fork(args,action,role,case=None):
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 def folderbase(args,role):
-    return fc.OUT/("version_reference" if role=="prior_dynamic" else "version_candidate")/args.fresh_set
+    return fc.OUT/("version_reference" if role=="prior_dynamic" else "version_candidate")/(args.fresh_set+"_r2")
 
 def lpath(args,role):
     return folderbase(args,role)/"fresh"/args.fresh_set
@@ -106,11 +107,11 @@ def condition_lock(args):
     return {**helper_lock(),"outputs":str(common.stat().st_dev)+":"+str(common.stat().st_ino),"conditions_sha":sc.digest(dest/"lock.json"),"cases_sha":lock["cases_sha"],"gold_sha":lock["gold_sha"],"corpus":lock["corpus"],"index_sha":lock["index_sha"],"ontology_sha256":lock["ontology_sha256"],"model":lock["model"],"judge":lock["evaluation_sha"],"case_order":[[t["id"],g["stratum"]] for t,g,_ in jobs]}
 
 def group_dir(args):
-    return fc.OUT/"version_comparison"/args.fresh_set
+    return fc.OUT/"version_comparison"/(args.fresh_set+"_r2")
 
 def preregister(args):
     ref=fork(args,"lock","prior_dynamic"); cand=fork(args,"lock","candidate_dynamic")
-    for key in ("outputs","cases_sha","gold_sha","corpus","ontology_sha256","index_sha","model","judge","case_order","driver_sha","seed_helper_sha"):
+    for key in ("outputs","cases_sha","gold_sha","corpus","ontology_sha256","index_sha","model","judge","case_order","driver_sha","seed_helper_sha","legal_record_source_sha"):
         if cand[key]!=ref[key]:raise ValueError("unmatched versions: "+key)
     grp=defaultdict(list)
     for case,stratum in cand["case_order"]:grp[stratum].append(case)

@@ -53,3 +53,15 @@ def test_historical_service_is_not_current_approval():
     facts=[dict(kind="fact",field="designation_date",evidence_ids=[event["id"]])]
     assert a.uncovered_requirements(req,trace,facts)==["현재 상태의 독립 관측"]
 
+
+
+def test_actual_outline_uses_integer_article_and_separate_branch_without_cross_reference_guessing():
+    from finontoli.record_identity import article_identity
+    def actual(text,**v):
+        return {"view":"sem_legal_provisions","values":{"article_number":"7","provision_text":text,**v}}
+    assert article_identity(actual("제7조(제목) 본문 및 제2조 참조")) == "제7조"
+    assert article_identity(actual("제7조의2(제목) 본문 및 제7조 참조")) == "제7조의2"
+    assert article_identity(actual("다른 조문 제7조를 준용한다.")) == ""
+    assert article_identity(actual("표제 없는 본문",branch_number="2")) == "제7조의2"
+    assert article_identity(actual("표제 없는 본문",branch_number="")) == "제7조"
+    assert article_identity(actual("제8조(다른 조문)")) == ""
