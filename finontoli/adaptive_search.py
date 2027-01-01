@@ -9,6 +9,7 @@ import json
 import re
 import sqlite3
 import time
+from collections import Counter
 from dataclasses import dataclass, replace
 
 
@@ -424,7 +425,48 @@ def conservative_plan_allowed(req,trace,facts):
     return (planning_goal(req) and not determination(req) and bool(trace.get("direct_by_need"))
             and not trace.get("conflict_ids") and not uncovered_requirements(req,trace,facts))
 
-def review_gate(req,pool,base,read_cards,trace,stage="review"):
+def budget_review(g, allowed, pinned, cap):
+    """Only exchange redundant, uncited context for new direct field coverage.
+
+    Start with the old ranked prefix for comparability. Every swap must cover
+    a previously missing (need, field group), preserve every unique witness
+    in the prefix, and stay under the same card and model-call budgets.
+    """
+    kept = list(allowed[:cap])
+    if len(allowed) <= cap or not g.needs:
+        return kept, []
+    facets = {k: set() for k in allowed}
+    for need in g.needs:
+        requirements = field_requirements(g.req, need.route)
+        for key in g.direct_ids(need, allowed):
+            values = g.cards[key]["values"]
+            for i, (fields, _) in enumerate(requirements):
+                if any(values.get(f) for f in fields):
+                    facets[key].add((need, i))
+    counts = Counter(facet for k in kept for facet in facets[k])
+    swaps = []
+    # Ties respect the review retriever's order. A candidate only enters when
+    # its observed fields fill a request-specific gap, never for rank alone.
+    remaining = list(allowed[cap:])
+    while remaining:
+        best = max(remaining, key=lambda k: sum(counts[f] == 0 for f in facets[k]))
+        if all(counts[f] for f in facets[best]):
+            break
+        eligible = [k for k in reversed(kept)
+                    if k not in pinned and all(counts[f] > 1 for f in facets[k])]
+        if not eligible:
+            break
+        victim = min(eligible, key=lambda k: len(facets[k]))
+        counts.subtract(facets[victim])
+        counts.update(facets[best])
+        kept.remove(victim)
+        kept.append(best)
+        remaining.remove(best)
+        swaps.append({"removed": victim, "added": best})
+    return kept, swaps
+
+
+def review_gate(req,pool,base,read_cards,trace,stage="review",*,cited=(),cap=MAX_CARDS):
     # Keep the same canonical initial context available, even when it has only
     # source/table provenance. Newly found cards must pass the ontology gate.
     seed_context=set(trace.get("seed_context_ids",[]))
@@ -435,13 +477,16 @@ def review_gate(req,pool,base,read_cards,trace,stage="review"):
     prior=set(trace.get("conflict_ids",[]));excluded=g.conflicted|prior
     trace["seen_ids"]=list(g.cards);trace["conflict_ids"]=sorted(excluded)
     allowed=[k for k in ids if k not in excluded and (k in g.cards or k in seed_context and canonical.get(k,{}).get("id")==k and old.source_ok(canonical[k],req))]
-    verified_pool=allowed[:MAX_CARDS] if stage=="review" else allowed
+    verified_pool, swaps = (budget_review(g,allowed,set(trace.get("seed_ids",[])) | set(cited),cap)
+                            if stage=="review" else (allowed,[]))
     trace["direct_by_need"]={n.label():sorted(g.direct_ids(n,verified_pool)) for n in g.needs}
     trace["review_unresolved_slots"]=[n.label() for n in g.gaps(verified_pool)]
     events=trace.setdefault("events",[])
     events.append({"seq":len(events)+1,"action":"reconcile","stage":stage,
                    "new_conflict_ids":sorted(excluded-prior),"rejected_conflict_ids":sorted(excluded.intersection(ids))})
-    return [canonical[k] for k in allowed]
+    if swaps:
+        events.append({"seq":len(events)+1,"action":"review_field_swaps","swaps":swaps})
+    return [canonical[k] for k in verified_pool]
 
 def missing_summary(req):
     text=req["need"]

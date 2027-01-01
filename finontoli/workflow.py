@@ -57,8 +57,9 @@ def plan_node(state):
         gate=None;trace=copy.deepcopy(state["working_trace"])
         mode=state["config"]["working_graph"];extra={}
         if mode in {"dynamic","dynamic_v2_no_search"}:
-            gate=lambda pool: adaptive.review_gate(prepared,pool,v2_graph(),read_cards,trace)
-            extra={"evidence_limit":adaptive.MAX_CARDS,"working_focus":lambda cards:adaptive.focus(trace,cards)}
+            extra={"evidence_limit":adaptive.MAX_CARDS,"working_focus":lambda cards:adaptive.focus(trace,cards),
+                   "review_selector":lambda pool,used,cap: adaptive.review_gate(
+                       prepared,pool,v2_graph(),read_cards,trace,cited=used,cap=cap)}
         elif mode=="dynamic_v1":
             gate=lambda pool: wg.review_gate(prepared,pool,v2_graph(),read_cards,trace)
         result=service.plan(prepared,state["arm"],config={"trace_metrics":False},retrieved=injected,review_gate=gate,**extra)

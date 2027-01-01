@@ -42,7 +42,7 @@ def trace_metrics(arm,req,telemetry,decision):
     except Exception:return "unavailable"
 def ui_card(c):
     return {k:v for k,v in c.items() if k not in ("snapshot_url","rdf_class","key")}
-def plan(request,arm="O-R1",*,config=None,retrieved=None,review_gate=None,evidence_limit=None,working_focus=None):
+def plan(request,arm="O-R1",*,config=None,retrieved=None,review_gate=None,evidence_limit=None,working_focus=None,review_selector=None):
     """No gold labels, prompts, or external URLs are accepted from the caller."""
     start=time.monotonic();req=normalize(request);cfg=config or {}
     if arm not in ARMS:raise ValueError("알 수 없는 평가 조건입니다.")
@@ -66,7 +66,10 @@ def plan(request,arm="O-R1",*,config=None,retrieved=None,review_gate=None,eviden
             used={e for c in claims for e in c["evidence_ids"]};old=cards
             pool=old+more if working_focus else [c for c in old if c["id"] in used]+old[:5]+more+old
             pool=list({c["id"]:c for c in pool}.values())
-            cards=(review_gate(pool) if review_gate else pool)[:limit]
+            if review_selector is not None:
+                cards=review_selector(pool,used,limit)
+            else:
+                cards=(review_gate(pool) if review_gate else pool)[:limit]
             aliases={c["id"]:f"E{i}" for i,c in enumerate(cards,1)}
             for claim in draft["atomic_claims"]:
                 old_alias=claim["card_id"]

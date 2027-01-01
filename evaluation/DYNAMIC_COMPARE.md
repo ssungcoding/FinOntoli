@@ -90,3 +90,26 @@ The new cohort used 24 source-disjoint questions and 48 preregistered source fie
 | Graph-guided expansion | 43/48 | 83.33% | 8 |
 
 Graph-guided search increased task-macro recall by 2.08 percentage points against both controls (95% paired CI 0.00 to 6.25). Both extra references came from new-design cases. The graph made seven focused local queries across 24 requests and preserved every initial card. The comparison used 24 embeddings at an estimated $0.000059 and no response-model calls. Final-answer quality remains open for this cohort.
+
+### Unscored candidate: review evidence selection at a full card budget
+
+The initial 10 seed cards and up to 3 supplemental cards can fill the planner
+budget before the review retrieval. In the previous policy, the revision then
+received the old prefix even when the review found the only in-scope source for
+a missing field. The candidate changes review selection in **both** graph and
+same-cap static-expansion modes. Release static is unchanged.
+
+After canonical rehydration and conflict filtering, the selector starts with
+the same ranked prefix. It will admit an overflow card only when it supplies a
+previously uncovered, requested field group at the correct scope. It never
+evicts an eligible original seed, an audit-bound first-draft citation, or a
+sole witness for any already-covered field group. Surviving cards retain their
+relative order, and prior citation aliases are rebound to the new list. There
+is no extra retrieval, model call, or increase in the 13-card cap.
+
+The offline regressions in `tests/test_review_pool_revision.py` exercise
+the real workflow with synthetic cards and stubbed model responses. They
+demonstrate the missing-field repair and no-swap cases, not a final-answer
+quality gain. Scores above refer to earlier versions. Freeze the candidate
+before running the paired, blinded full-answer comparison; keep release static
+as default until that comparison supports a change.
