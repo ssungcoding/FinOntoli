@@ -67,11 +67,11 @@ class RenderingTests(unittest.TestCase):
             path.write_text(json.dumps(audited));self.assertEqual(app.read_scores(True)["changed_reference_bindings"],1)
 
     def test_scope_validation(self):
-        base=dict(ui.PRESETS["redesign"],arm="O-R1",as_of="2026-01-01")
+        base=dict(ui.PRESETS["redesign"],as_of="2026-01-01")
         with self.assertRaises(ValueError):app.check_form(dict(base,current_service=""))
         with self.assertRaises(ValueError):app.check_form(dict(base,as_of="yesterday"))
         with self.assertRaises(ValueError):app.check_form(dict(base,persona="A"*1201))
-        self.assertEqual(app.check_form(dict(base,mode="new"))[0]["current_service"],"")
+        self.assertEqual(app.check_form(dict(base,mode="new"))["current_service"],"")
     def test_absent_score_file_and_bad_schema(self):
         with tempfile.TemporaryDirectory() as t:
             path=Path(t)/"benchmark.json"
@@ -112,11 +112,22 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.hit("POST","/plan",{"token":"한글"})[0],403)
         self.assertEqual(self.hit("POST","/plan",{"token":app.TOKEN},{"Origin":"null"})[0],403)
         self.assertEqual(self.hit("POST","/plan",{"token":app.TOKEN},{"Origin":"https://foreign.test"})[0],403)
+    def test_planning_routes_expose_one_strategy(self):
+        for page, endpoint in (("/", "/plan"), ("/discover", "/discover")):
+            status, _, html = self.hit("GET", page)
+            self.assertEqual(status, 200)
+            for selector in ("arm", "working_graph"):
+                self.assertNotIn(f'name="{selector}"', html)
+                form = dict(ui.PRESETS["new"], token=app.TOKEN, as_of="2026-12-31")
+                form[selector] = "dynamic" if selector == "working_graph" else "B1-R1"
+                with patch.object(app, "run_interactive", side_effect=AssertionError("must not generate")):
+                    self.assertEqual(self.hit("POST", endpoint, form)[0], 422)
+
     def test_submission_and_refresh(self):
-        form=dict(ui.PRESETS["new"],as_of="2026-12-31",token=app.TOKEN,arm="O-R1")
+        form=dict(ui.PRESETS["new"],as_of="2026-12-31",token=app.TOKEN)
         runs=[]
-        def stub(req,arm):
-            runs.append(arm)
+        def stub(req):
+            runs.append(req["mode"])
             return {"decision":"abstain","summary":"테스트 합성 결과","abstention_reason":"테스트 근거 없음"}
         with patch.object(app,"run_interactive",stub):
             status,headers,_=self.hit("POST","/plan",form)
@@ -124,12 +135,12 @@ class HttpTests(unittest.TestCase):
             for _ in range(2):
                 reply=self.hit("GET",path)
                 self.assertEqual(reply[0],200); self.assertIn("테스트 합성 결과",reply[2])
-            self.assertEqual(runs,["O-R1"])
+            self.assertEqual(runs,["new"])
     def test_persona_only_new_design_generates_hypotheses(self):
         from finontoli.service import normalize
-        form={"mode":"new","persona":"가상 고객","arm":"O-R1","token":app.TOKEN,"as_of":"2026-12-31"}
+        form={"mode":"new","persona":"가상 고객","token":app.TOKEN,"as_of":"2026-12-31"}
         seen=[]
-        def capture(req,arm):
+        def capture(req):
             seen.append(normalize(req))  # Actual backend contract check, no external call.
             return {"decision":"partial","summary":"테스트 가설"}
         with patch.object(app,"run_interactive",capture):
@@ -143,7 +154,7 @@ class HttpTests(unittest.TestCase):
         status,_,page=self.hit("GET","/discover")
         self.assertEqual(status,200);self.assertNotIn('name="persona"',page)
         fields={"as_of":"2026-12-31","token":app.TOKEN}
-        def workflow(req,arm):
+        def workflow(req):
             self.assertEqual(req,{"mode":"discovery","need":"","target_institution":"","as_of":"2026-12-31"})
             return {"decision":"propose","summary":"합성 검증","planning_document":{"service_name":"하나의 가상 기획서","recommended_bank":None,"bank_rationale":"기관별 근거 부족 · 업권 범위","risks":["<script>"],"evidence_ids":["fake"]},"workflow_trace":[{"node":"verify","status":"passed","detail":"범위와 시점 점검"}],"verification":{"status":"passed","checked_claim_count":1,"removed_claims":[]},"evidence_cards":[{"id":"fake","title":"합성 카드"}]}
         with patch.object(app,"run_interactive",workflow):
@@ -160,7 +171,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.hit("POST","/discover",fields,{"Origin":"https://foreign.test"})[0],403)
 
     def test_failure_no_provider_detail_exposed(self):
-        form=dict(ui.PRESETS["new"],as_of="2026-12-31",token=app.TOKEN,arm="O-R1")
+        form=dict(ui.PRESETS["new"],as_of="2026-12-31",token=app.TOKEN)
         def fail(*_,**__):raise RuntimeError("sensitive-provider-text")
         with patch.object(app,"run_interactive",fail):
             status,_,doc=self.hit("POST","/plan",form)

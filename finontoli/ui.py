@@ -90,26 +90,20 @@ def field(key, title, values, helptext="", *, area=False, required=False, limit=
     return f'<div class="field"><label for="{key}">{title}'+(' <em>필수</em>' if required else '')+f'</label>{inp}'+(f'<small>{helptext}</small>' if helptext else '')+'</div>'
 
 
-def working_option(values):
-    checked=' checked' if values.get("working_graph")=="dynamic" else ''
-    return '<div class="field"><label><input type="checkbox" name="working_graph" value="dynamic"'+checked+'> 질문별 근거 추가 탐색 (온톨로지 검색 전용)</label><small>비어 있는 근거 항목을 로컬 자료에서 다시 찾습니다. 선택하지 않으면 기존 방식을 사용합니다.</small></div>'
-
-
 def compose(token, values=None, error="", service_status=None):
     v=values or {}
-    mode=v.get("mode","new"); arm=v.get("arm","O-R1")
+    mode=v.get("mode","new")
     state=service_status if isinstance(service_status,dict) else {}
     model=state.get("model_id")
     statusline=("<div class='statusline'>"+badge("로컬 근거 "+format(state["card_count"],",")+"개")+" "+badge("모델 설정: "+str(model))+"</div>") if state.get("ready") and isinstance(state.get("card_count"),int) and model else ""
     panel=f'<div role="alert" class="alert">{e(error)}</div>' if error else ''
-    opts="".join(f'<option value="{key}"'+(' selected' if key==arm else '')+f'>{txt}</option>' for key,txt in ARMS.items())
     examples="".join(f'<a href="/?example={k}">{txt} <span aria-hidden="true">↗</span></a>' for k,txt in [('new','사회초년생 적금 신규안'),('redesign','금리 조건 안내 개선'),('gap','만족도 예측의 근거 한계')])
     return shell("기획 작업실",f'''<div class="crumb">WORKSPACE <span>/</span> PLAN STUDIO</div><div class="hero"><div class="kicker"><span class="tick"></span>금융 서비스 기획 에이전트</div><h1>고객의 상황에서,<br class="small"> 근거 있는 기획으로.</h1><p>가상 고객이 겪는 불편을 적어 주세요. 공개자료에서 확인한 사실과 아직 검증이 필요한 가설을 나눠 대안을 제안합니다.</p></div>{panel}
     <div class="columns"><section class="panel form-panel"><div class="cap">01 <span>/</span> PLANNING BRIEF</div><h2>기획 브리프</h2><form action="/plan" method="post"><input type="hidden" name="token" value="{e(token)}"><fieldset><legend>기획 유형</legend><div class="modes"><label><input id="mode-new" type="radio" name="mode" value="new" {'checked' if mode!='redesign' else ''}> 신규 서비스</label><label><input id="mode-redesign" type="radio" name="mode" value="redesign" {'checked' if mode=='redesign' else ''}> 기존 서비스 개선</label></div></fieldset>
     {field("persona","어떤 고객인가요?",v,"실제 이름·연락처·계좌 정보 대신 가상의 상황을 적어 주세요.",area=True,required=True)}{field("need","무엇을 해결하려 하나요?",v,"신규 기획은 선택 항목입니다. 고객 상황만 입력해도 되며, 추정한 니즈는 가설로 남깁니다. 개선 기획은 필수입니다.",area=True,limit=1800)}
     <div class="redesign">{field("current_service","현행 서비스",v,"개선 모드에서 필수입니다.",limit=500)}{field("change_hypothesis","변경 가설",v,"무엇을 바꾸면, 왜 좋아질 것으로 예상하나요?",area=True)}</div>
-    <div class="two"><div class="field"><label for="as_of">근거 기준일</label><input id="as_of" name="as_of" type="date" value="{e(v.get('as_of',date.today().isoformat()))}" required></div><div class="field"><label for="arm">검색·검토 방식</label><select name="arm" id="arm">{opts}</select></div></div>
-    {working_option(v)}<details><summary>기관·상품 범위 지정 <small>선택</small></summary><div class="two">{field("target_institution","대상 기관",v,limit=150)}{field("target_product","대상 상품",v,limit=180)}</div></details>
+    <div class="two"><div class="field"><label for="as_of">근거 기준일</label><input id="as_of" name="as_of" type="date" value="{e(v.get('as_of',date.today().isoformat()))}" required></div></div>
+    <details><summary>기관·상품 범위 지정 <small>선택</small></summary><div class="two">{field("target_institution","대상 기관",v,limit=150)}{field("target_product","대상 상품",v,limit=180)}</div></details>
     <div class="action"><button type="submit">기획안 생성 <span aria-hidden="true">→</span></button><small>제출하면 설정한 모델 API를 호출합니다.</small></div></form></section>
     <aside><div class="panel dark"><div class="cap">02 <span>/</span> EVIDENCE PATH</div><h2>어떤 근거로<br>제안하나요?</h2><ol class="steps"><li><b>고객 문제</b><span>페르소나와 질문에서 기획 범위를 정합니다.</span></li><li><b>공개자료 연결</b><span>상품 조건·조사 범위·관측 시점을 확인합니다.</span></li><li><b>대안 및 검증</b><span>확인된 사실과 검증할 가설을 분리합니다.</span></li></ol></div><section class="panel examples"><div class="cap">STARTER BRIEFS</div><h3>예시로 시작하기</h3><p class="muted">입력만 채웁니다. 생성은 직접 눌러 주세요.</p>{examples}<a href="/discover">페르소나 없이 트렌드 기획하기 <span>↗</span></a>{statusline}</section></aside></div>''',"plan")
 
@@ -130,7 +124,7 @@ def discover(token, values=None, error="", service_status=None, has_example=Fals
         demo='<p><a href="/discover/example/v2">검증기 v2 실제 실행 예시 ↗</a><br><small>저장된 결과만 표시합니다.</small></p>'
         if has_v1:demo+='<p><a href="/discover/example/v1">이전 v1 기획 결과</a></p>'
     count=s.get("card_count"); status=badge(f"로컬 근거 {count:,}개") if isinstance(count,int) and s.get("ready") else ""
-    return shell("트렌드 기반 자동 기획서",f'''<div class="crumb">WORKSPACE <span>/</span> DISCOVERY LAB</div><div class="hero"><div class="kicker"><span class="tick"></span>DISCOVERY LAB</div><h1>공개 근거에서 찾는<br class="small"> 다음 금융 서비스.</h1><p>페르소나 없이 시작하세요. 자료에 나타난 신호를 찾아 고객 문제, 제안 기능, 검증 방법을 한 편의 기획서로 묶습니다. 관측 사실과 시장 추세 가설은 구분합니다.</p></div>{msg}<div class="columns"><section class="panel"><div class="cap">01 / DISCOVERY BRIEF</div><h2>트렌드 기반 자동 기획서</h2><form action="/discover" method="post"><input type="hidden" name="token" value="{e(token)}">{field("need","관심 주제 · 선택",v,"비워 두면 연결된 공개자료 범위에서 탐색합니다.",area=True,limit=1200)}{field("target_institution","검토 희망 은행 · 선택",v,"은행명을 입력해도 특정 은행에 맞는 직접 근거가 없으면 업권 수준으로 제안합니다.",limit=150)}<div class="field"><label for="as_of">근거 기준일</label><input id="as_of" name="as_of" type="date" value="{e(v.get("as_of",date.today().isoformat()))}" required></div>{working_option(v)}<div class="action"><button type="submit">자동 기획서 생성 →</button><small>제출하면 설정한 모델 API를 호출합니다.</small></div></form></section><aside><section class="panel dark"><div class="cap">02 / RESEARCH WORKFLOW</div><h2>하나의 기획서로<br>좁혀 갑니다.</h2><ol class="steps"><li><b>근거에서 신호 탐색</b><span>공개 시점과 관측 대상을 확인합니다.</span></li><li><b>은행 또는 업권 범위 결정</b><span>특정 은행의 적합성을 자료가 지지하는지 나눠 봅니다.</span></li><li><b>기획서 검증</b><span>사실·가설·근거 공백과 필요한 실험을 구분합니다.</span></li></ol></section><section class="panel"><div class="cap">SCOPE</div><h3>현재 자료의 범위</h3><p class="muted">고정된 공개자료 스냅샷에서 탐색합니다. 전체 금융시장의 최신 동향이나 개별 은행의 수요를 보장하지 않습니다.</p>{status}{demo}</section></aside></div>''',"discover")
+    return shell("트렌드 기반 자동 기획서",f'''<div class="crumb">WORKSPACE <span>/</span> DISCOVERY LAB</div><div class="hero"><div class="kicker"><span class="tick"></span>DISCOVERY LAB</div><h1>공개 근거에서 찾는<br class="small"> 다음 금융 서비스.</h1><p>페르소나 없이 시작하세요. 자료에 나타난 신호를 찾아 고객 문제, 제안 기능, 검증 방법을 한 편의 기획서로 묶습니다. 관측 사실과 시장 추세 가설은 구분합니다.</p></div>{msg}<div class="columns"><section class="panel"><div class="cap">01 / DISCOVERY BRIEF</div><h2>트렌드 기반 자동 기획서</h2><form action="/discover" method="post"><input type="hidden" name="token" value="{e(token)}">{field("need","관심 주제 · 선택",v,"비워 두면 연결된 공개자료 범위에서 탐색합니다.",area=True,limit=1200)}{field("target_institution","검토 희망 은행 · 선택",v,"은행명을 입력해도 특정 은행에 맞는 직접 근거가 없으면 업권 수준으로 제안합니다.",limit=150)}<div class="field"><label for="as_of">근거 기준일</label><input id="as_of" name="as_of" type="date" value="{e(v.get("as_of",date.today().isoformat()))}" required></div><div class="action"><button type="submit">자동 기획서 생성 →</button><small>제출하면 설정한 모델 API를 호출합니다.</small></div></form></section><aside><section class="panel dark"><div class="cap">02 / RESEARCH WORKFLOW</div><h2>하나의 기획서로<br>좁혀 갑니다.</h2><ol class="steps"><li><b>근거에서 신호 탐색</b><span>공개 시점과 관측 대상을 확인합니다.</span></li><li><b>은행 또는 업권 범위 결정</b><span>특정 은행의 적합성을 자료가 지지하는지 나눠 봅니다.</span></li><li><b>기획서 검증</b><span>사실·가설·근거 공백과 필요한 실험을 구분합니다.</span></li></ol></section><section class="panel"><div class="cap">SCOPE</div><h3>현재 자료의 범위</h3><p class="muted">고정된 공개자료 스냅샷에서 탐색합니다. 전체 금융시장의 최신 동향이나 개별 은행의 수요를 보장하지 않습니다.</p>{status}{demo}</section></aside></div>''',"discover")
 
 
 AUDIT_STATUS = {
@@ -249,7 +243,7 @@ def workflow_panel(data, card_ids=None):
     card_ids=card_ids or {}
     steps=seq(data.get("workflow_trace")); v=data.get("verification")
     if not steps and not isinstance(v,dict):return ""
-    node_names={"working_graph":"질문별 근거 추가 탐색","extract_claims":"원자 주장 추출","bind_evidence":"원문·시점·범위 대조","adjudicate_claims":"독립 의미 검증","targeted_retrieval":"문제 주장 대상 재검색","repair_or_abstain":"검증 실패 항목 수정·제외","reverify_final":"최종 문구 및 근거 재검증","decompose_claims":"원자 주장 분해","deterministic_check":"원문·범위·시점 검증","semantic_adjudicate":"의미 독립 판정","targeted_retrieve":"문제 주장 대상 재검색","repair":"근거 기반 수정·삭제","reverify":"수정안 재검증","final_gate":"최종 적격 판정","validate_input":"입력·기준일 확인","discover_sources":"근거 신호 탐색","plan_service":"서비스 기획","verify_evidence":"원문·의미 독립 검증","revise_or_abstain":"수정 또는 보류","detect_intent":"의도 확인","route":"경로 선택","discovery":"기회 탐색","retrieve":"근거 검색","plan":"기획안 작성","draft":"초안 작성","generate":"기획안 생성","verify":"근거 검증","verifier":"검증 에이전트","revise":"검토 후 수정","publish":"결과 확정","finalize":"결과 정리"}
+    node_names={"extract_claims":"원자 주장 추출","bind_evidence":"원문·시점·범위 대조","adjudicate_claims":"독립 의미 검증","targeted_retrieval":"문제 주장 대상 재검색","repair_or_abstain":"검증 실패 항목 수정·제외","reverify_final":"최종 문구 및 근거 재검증","decompose_claims":"원자 주장 분해","deterministic_check":"원문·범위·시점 검증","semantic_adjudicate":"의미 독립 판정","targeted_retrieve":"문제 주장 대상 재검색","repair":"근거 기반 수정·삭제","reverify":"수정안 재검증","final_gate":"최종 적격 판정","validate_input":"입력·기준일 확인","discover_sources":"근거 신호 탐색","plan_service":"서비스 기획","verify_evidence":"원문·의미 독립 검증","revise_or_abstain":"수정 또는 보류","detect_intent":"의도 확인","route":"경로 선택","discovery":"기회 탐색","retrieve":"근거 검색","plan":"기획안 작성","draft":"초안 작성","generate":"기획안 생성","verify":"근거 검증","verifier":"검증 에이전트","revise":"검토 후 수정","publish":"결과 확정","finalize":"결과 정리"}
     status_labels={"issues":"문제 발견","repaired":"수정 완료","unchanged":"수정 없음","abstained":"보류","unavailable":"검증 미완료","insufficient":"근거 부족","propose":"제안","ok":"완료","passed":"통과","pass":"통과","warning":"조건부","filtered":"일부 제외","failed":"실패","revised":"수정","abstain":"보류","complete":"완료","completed":"완료","verified":"검증 통과","partial":"조건부"}
     rows=[]
     for i,step in enumerate(steps,1):
@@ -526,7 +520,7 @@ def unit_comparison(original, alternate, unit_audit):
 
 
 def evaluation(data, comparison="", *, original=None, alternate=None, unit_audit=False):
-    intro='<div class="crumb">WORKSPACE <span>/</span> BENCHMARK</div><div class="hero compact"><div class="kicker"><span class="tick"></span>BENCHMARK</div><h1>같은 질문, 다른 검색 방식.</h1><p>문서 검색과 온톨로지 검색에 검토 유무를 교차한 네 조건을 비교합니다. 표에는 실제로 기록된 측정값만 표시합니다.</p></div>'
+    intro='<div class="crumb">WORKSPACE <span>/</span> BENCHMARK</div><div class="hero compact"><div class="kicker"><span class="tick"></span>BENCHMARK</div><h1>기존 실험의 측정 기록.</h1><p>문서 검색과 온톨로지 검색을 비교했던 과거 실험 결과입니다. 현재 기획 작업실은 정적 온톨로지 검색과 검증을 사용하며, 이 화면은 새로운 요청을 실행하지 않습니다.</p></div>'
     intro+=unit_comparison(original,alternate,unit_audit)
     if not data:
         msg=("아직 평가가 실행되지 않았습니다. 로컬 평가 완료 후 결과가 표시됩니다." if data is None else "평가 파일의 형식을 확인할 수 없습니다. 수치 대신 이 상태를 표시합니다.")

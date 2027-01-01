@@ -10,11 +10,9 @@ pytest==9.2.0
 reportlab==4.5.1
 pillow==12.3.0
 pypdf==7.4.2
-pymupdf==1.28.2
-matplotlib==3.11.2
 langgraph==1.3.6
 
-# Tested LangGraph transitive versions (CPython 3.12); original evaluator pins unchanged.
+# Tested LangGraph transitive versions (CPython 3.12).
 httpcore==1.0.9
 httpx==0.29.0
 jsonpatch==1.49

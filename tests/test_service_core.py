@@ -17,7 +17,8 @@ class CoreTests(unittest.TestCase):
     def test_redesign_form(self):
         with self.assertRaises(ValueError):service.normalize(dict(R,mode="redesign"))
     def test_roles(self):
-        with self.assertRaises(ValueError):service.plan(R,"TEST")
+        with self.assertRaises(TypeError):service.plan(R, arm="B1-R0")
+        with self.assertRaises(ValueError):service.plan(R,config={"working_graph":"dynamic"})
     def test_scoped_exact_claim(self):
         facts,flags=planner.audit(draft(),[card()],R)
         self.assertFalse(flags);self.assertEqual(facts[0]["unit"],"%");self.assertEqual(facts[0]["denominator"],"40")

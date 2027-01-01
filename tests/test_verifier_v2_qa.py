@@ -1,7 +1,5 @@
 """Independent adversarial evidence verifier QA. All inputs are synthetic, no model calls."""
 import copy
-import json
-import sqlite3
 from finontoli import verifier as v, planner
 
 REQ={"mode":"new","as_of":"2026-12-31","persona":"가상 고객","need":"가입 안내"}
@@ -169,61 +167,8 @@ def test_bounded_search_rejudges_and_removes_unsupported_prose(monkeypatch):
     assert any(x["kind"]=="fact" for x in out["atomic_claims"]), "Do not remove supported facts to inflate safety"
     assert "95%" not in str(out["workflow_trace"]), "Trace event text must not contain raw assertion"
 
-def test_scoped_review_keeps_existing_verdicts_when_search_finds_nothing(monkeypatch):
-    c=card();w=qa_mocks(monkeypatch,c);calls=[]
-    def judge(*args):
-        calls.append(args[0])
-        return fake_adjudicate(*args)
-    monkeypatch.setattr(v,"adjudicate",judge)
-    monkeypatch.setattr(v,"search_claim_gaps",lambda *args:({},1,[]))
 
-    result=w.verify_existing(draft(c,unsafe=True),REQ,config={"scoped_review":True})
 
-    assert len(calls)==1
-    assert result["verification"]["verifier_calls"]==2
-    assert result["verification"]["history"][0]["claims"]==result["verification"]["history"][1]["claims"]
-    assert result["verification"]["final_reverified"]
-    assert result["decision"]=="partial" and len(result["alternatives"])==2
-    assert "95%" not in result["summary"]
-
-def test_scoped_review_only_sends_changed_candidates_and_fails_closed(monkeypatch):
-    c=card();w=qa_mocks(monkeypatch,c);calls=[]
-    extra=card(cid="sem_published_indicators:survey",subject="다른기관",title="고객 만족도 향상")
-    extra["text"]="고객 만족도 향상 조사"
-    def judge(rows,*args):
-        calls.append(rows)
-        if len(calls)==1:return fake_adjudicate(rows,*args)
-        return None,None
-    monkeypatch.setattr(v,"adjudicate",judge)
-    monkeypatch.setattr(v,"search_claim_gaps",lambda *args:({extra["id"]:extra},1,[]))
-
-    result=w.verify_existing(draft(c,unsafe=True),REQ,config={"scoped_review":True})
-
-    assert len(calls)==2
-    assert [r["statement"] for r in calls[1]]==["가상은행 고객 만족도 95% 향상이 입증되었다."]
-    assert result["decision"]=="partial" and len(result["alternatives"])==2
-    assert "95%" not in result["summary"]
-    assert result["verification"]["final_reverified"]
-    assert result["verification"]["semantic_review"]=="unavailable"
-
-def test_claim_gap_search_filters_scope_before_the_lexical_limit(tmp_path,monkeypatch):
-    db=tmp_path/"cards.sqlite"
-    valid=card(cid="sem_product_rate_comparison:valid",title="청년예금")
-    wrong=[card(cid=f"sem_product_rate_comparison:other-{i}",title="다른예금") for i in range(55)]
-    future=dict(valid,id="sem_product_rate_comparison:future",known_by="2027-01-01")
-    with sqlite3.connect(db) as con:
-        con.executescript("CREATE TABLE card(idx INTEGER PRIMARY KEY,payload TEXT); CREATE VIRTUAL TABLE lex USING fts5(words);")
-        for i,item in enumerate([*wrong,future,valid]):
-            con.execute("INSERT INTO card VALUES(?,?)",(i,json.dumps(item,ensure_ascii=False)))
-            con.execute("INSERT INTO lex(rowid,words) VALUES(?,?)",(i+1,"청년예금 기본금리"))
-    monkeypatch.setattr(v.retrieval,"filenames",lambda:(db,None,None))
-    r=row("청년예금 12개월 기본금리 3.5%",subject="청년예금",period="2026년 12월",field="base_rate_pct")
-    r["hard"]=False
-
-    added,searches,events=v.search_claim_gaps([r],REQ,{},None)
-
-    assert searches==1
-    assert list(added)==events[0]["source_ids"]==[valid["id"]]
 
 def test_period_normalization_preserves_precision_and_month_12():
     assert v.period_key("2026-12")==v.period_key("2026년 12월")=="2026-12"
@@ -262,28 +207,6 @@ def test_final_gate_rejects_transfer_between_design_fields(monkeypatch):
     assert out["decision"]=="abstain"
     assert any("final_integrity_failed" in x.get("reason_codes",[]) for x in out["verification"]["issues"])
 
-def test_partial_design_keeps_verified_fields_with_one_uncovered_rate(monkeypatch):
-    c=card();w=qa_mocks(monkeypatch,c);original=w.repair_v2
-    proposal=draft(c)
-    proposal["trace"]["working_graph"]={"mode":"dynamic","conflict_ids":[],
-                                       "direct_by_need":{"rate:12":[c["id"]]}}
-    unsafe="만족도가 95% 향상되었다."
-    proposal["alternatives"][0]["tradeoff"]=unsafe
-    proposal["alternatives"][0]["change"]=[unsafe,"두 금리의 안내 항목을 분리한다."]
-    proposal["alternatives"][1]["tradeoff"]=unsafe
-    request=dict(REQ,need="12개월 기본금리와 최고금리를 비교하는 화면을 기획해줘.")
-    def use_graph_repair(state):
-        return original(dict(state,config=dict(state["config"],working_graph="dynamic")))
-    monkeypatch.setattr(w,"repair_v2",use_graph_repair)
-
-    out=w.verify_existing(proposal,request,config={"max_iterations":0})
-
-    assert out["decision"]=="partial" and [a["id"] for a in out["alternatives"]]==["A","B"]
-    assert out["alternatives"][0]["change"]==["두 금리의 안내 항목을 분리한다."]
-    assert all("95%" not in str(a) for a in out["alternatives"])
-    assert out["alternatives"][1]["description"]==proposal["alternatives"][1]["description"]
-    assert out["verification"]["final_reverified"]
-    assert not any("final_integrity_failed" in x.get("reason_codes",[]) for x in out["verification"]["issues"])
 
 def test_actual_stategraph_has_bounded_retrieval_and_reverification_edges():
     from finontoli import workflow as w
@@ -362,3 +285,27 @@ def test_bank_selected_pair_must_use_independent_sources():
     assert not w.gate_bank_v2(review,result,source,{"topic":"가입절차안내"})["supported"]
     b["dataset_id"]="SRC-B"
     assert w.gate_bank_v2(review,result,source,{"topic":"가입절차안내"})["supported"]
+
+
+def test_static_service_generates_revises_and_reverifies(monkeypatch):
+    """Exercise the production path; substitute only retrieval/cards and model responses."""
+    from finontoli import workflow, retrieval
+    c = card()
+    turns = []
+    def generate(req, cards, paths, prior=None, issues=None):
+        turns.append(prior is not None)
+        proposal = draft(c)
+        proposal["atomic_claims"] = [{"kind": "fact", "text": "", "card_id": "E1",
+                                       "field": "base_rate_pct", "quote": "3.5"}]
+        return proposal, {"model_id": "fixture", "input_tokens": 1, "output_tokens": 1, "response_seconds": 0}
+    monkeypatch.setattr(planner, "generate", generate)
+    monkeypatch.setattr(retrieval, "retrieve", lambda req: ([c], [], {"asof_excluded": 0, "embedding_input_tokens": 0, "retrieval_seconds": 0}))
+    monkeypatch.setattr(workflow, "read_cards", lambda ids: {c["id"]: c})
+    monkeypatch.setattr(workflow, "v2_graph", lambda: None)
+    monkeypatch.setattr(v, "extract_claims", fake_extract)
+    monkeypatch.setattr(v, "adjudicate", fake_adjudicate)
+    result = workflow.run_workflow(REQ, config={"trace_metrics": False})
+    assert turns == [False, True]
+    assert result["arm"] == "O-R1" and result["decision"] == "propose"
+    assert result["verification"]["final_reverified"] and result["verification"]["verified_claim_count"] == 1
+    assert [e["step"] for e in result["trace"]["events"]] == ["retrieve", "generate", "review_retrieve", "review_revision"]

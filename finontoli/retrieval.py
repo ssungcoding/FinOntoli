@@ -156,7 +156,7 @@ def paths_for(c,g,query):
     candidates=nodes.get(c["id"]) or nodes.get(c["key"],[])
     dataset=NS+"id/Dataset/"+quote(c["dataset_id"],safe="")
     intended="ServiceImprovementCase" if c["view"]=="sem_service_improvements" else c["rdf_class"]
-    roots=[n for n in candidates if classes[n]==intended and ("hasDataset",dataset) in edges.get(n,())]
+    roots=[n for n in candidates if classes[n]==intended and ("hasDataset",dataset) in edges[n]]
     # A view row can be outside the ABox. Dataset routing is not direct evidence for it.
     chosen=[]
     for n in roots:
@@ -171,16 +171,16 @@ def paths_for(c,g,query):
             chosen.append({"subject":labels[link],"predicate":"routeDataset","object":labels.get(dataset,c["dataset_id"]),"subject_iri":link,"object_iri":dataset,"type":"design_route_not_fact"})
         chosen.append({"subject":labels[t],"predicate":"topicRoutesDataset","object":labels.get(dataset,c["dataset_id"]),"subject_iri":t,"object_iri":dataset,"type":"design_route_not_fact"})
     table=NS+"id/EvidenceTable/"+TABLES.get(c["view"][4:],"")
-    if ("datasetBackedByTable",table) in edges.get(dataset,()):
+    if ("datasetBackedByTable",table) in edges[dataset]:
         chosen.append({"subject":labels[dataset],"predicate":"datasetBackedByTable","object":labels[table],"subject_iri":dataset,"object_iri":table,"type":"table_lineage_not_fact"})
     return chosen
 def eligible(c,asof):
     # Unknown or later-public information is not usable for an as-of question.
     return bool(c.get("known_by") and c["known_by"]<=asof)
-def retrieve(req,graph=False,k=K,*,static_extension=0):
+def retrieve(req,*,k=K):
     begin=time.monotonic();dbp,vp,mp=filenames()
     if not all(p.is_file() for p in (dbp,vp,mp)):raise RuntimeError("검색 인덱스가 준비되지 않았습니다. python -m finontoli.index 명령을 먼저 실행하세요.")
-    if graph and not co.ONTOLOGY.is_file():raise RuntimeError("최종 온톨로지가 아직 준비되지 않았습니다.")
+    if not co.ONTOLOGY.is_file():raise RuntimeError("최종 온톨로지가 아직 준비되지 않았습니다.")
     query=" ".join(req.get(k,"") for k in ["target_institution","target_product","current_service","change_hypothesis","need","persona"]).strip()[:2600]
     words=terms(query)[:100];lim=100
     vector,qtok=query_vector(query)
@@ -201,35 +201,24 @@ def retrieve(req,graph=False,k=K,*,static_extension=0):
         if target and target in c["measured_subject"]:rank[i]+=.024
         if prod and prod==c["product_name"]:rank[i]+=.042
         if c["product_name"] and c["product_name"] in query:rank[i]+=.036
-    if graph:
-        gd=graph_data(str(co.ONTOLOGY),co.ONTOLOGY.stat().st_mtime_ns)
-        for i in choices:
-            c=loaded[i];paths=paths_for(c,gd,qt);pathmap[i]=paths
-            # Scope alignment and explicit product bindings only. Never equate a survey respondent with a persona.
-            for p in paths:
-                if p["type"]=="asserted":
-                    if p["subject"] in query or p["object"] in query:rank[i]+=.009
-                    if p["predicate"]=="surveyScope" and any(x in query for x in ("설문","만족")):rank[i]+=.005
-                elif p["type"]=="design_route_not_fact":
-                    rank[i]+=min(len(qt&set(terms(p["subject"]))),3)*.001
+    gd=graph_data(str(co.ONTOLOGY),co.ONTOLOGY.stat().st_mtime_ns)
+    for i in choices:
+        c=loaded[i];paths=paths_for(c,gd,qt);pathmap[i]=paths
+        # Scope alignment and explicit product bindings only. Never equate a survey respondent with a persona.
+        for p in paths:
+            if p["type"]=="asserted":
+                if p["subject"] in query or p["object"] in query:rank[i]+=.009
+                if p["predicate"]=="surveyScope" and any(x in query for x in ("설문","만족")):rank[i]+=.005
+            elif p["type"]=="design_route_not_fact":
+                rank[i]+=min(len(qt&set(terms(p["subject"]))),3)*.001
     chosen=[];counts=defaultdict(int)
     for i in sorted(choices,key=lambda x:(-rank[x],x)):
         c=loaded[i];grp=(c["view"],c["product_id"] or c["dataset_id"])
         if counts[grp]>=max(2,k//3):continue
         chosen.append(i);counts[grp]+=1
         if len(chosen)==k:break
-    # A matched-context control uses the NEXT ranked cards of this same retrieval.
-    # Keep the original seed selection and diversity cap exactly unchanged.
-    extension=[]
-    if static_extension:
-        for i in sorted(choices,key=lambda x:(-rank[x],x)):
-            if i in chosen:continue
-            c=loaded[i];grp=(c["view"],c["product_id"] or c["dataset_id"])
-            if counts[grp]>=max(2,k//3):continue
-            extension.append(loaded[i]);counts[grp]+=1
-            if len(extension)==min(3,max(0,int(static_extension))):break
     # Interleave evidence cards so a high-degree product cannot exhaust every trace slot.
     longest=max((len(pathmap.get(i,[])) for i in chosen),default=0)
     pathout=[dict(pathmap[i][j],card_id=loaded[i]["id"]) for j in range(longest) for i in chosen if j<len(pathmap.get(i,[]))][:45]
-    return [loaded[i] for i in chosen],pathout,{"candidate_count":len(maybe),"asof_excluded":len(maybe)-n,"retrieval_seconds":round(time.monotonic()-begin,4),"embedding_input_tokens":qtok,"query_embedding_model":EMBED,**({"static_extension_cards":extension} if static_extension else {})}
+    return [loaded[i] for i in chosen],pathout,{"candidate_count":len(maybe),"asof_excluded":len(maybe)-n,"retrieval_seconds":round(time.monotonic()-begin,4),"embedding_input_tokens":qtok,"query_embedding_model":EMBED}
 

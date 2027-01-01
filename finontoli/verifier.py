@@ -1,6 +1,6 @@
 """Claim-level integrity, evidence adjudication and corrective retrieval (wrapper v2).
 
-Independent from frozen service.py; no claim content or full workflow state is logged.
+Checks claims independently of the planner; the full workflow state is never logged.
 """
 import copy
 import hashlib
@@ -156,13 +156,9 @@ def claim_score(r,c):
     if r["field"] and c.get("values",{}).get(r["field"]):score+=5
     if r["period"] and canonical(r["period"])==canonical(c.get("observed_at")):score+=3
     return score
-def relevant_cards(r,source,req,k=5,*,scoped=False):
+def relevant_cards(r,source,req,k=5):
     if r["original"]:return [i for i in r["evidence_ids"] if i in source]
     eligible=[c for c in source.values() if not source_codes(c,req)]
-    if scoped and r["kind"]=="fact":
-        field=r["field"]
-        eligible=[c for c in eligible if (not field or c["values"].get(field))
-                  and evidence_scope_matches(r,c,field)]
     ranked=sorted(eligible,key=lambda c:(-claim_score(r,c),c["id"]))
     return [c["id"] for c in ranked[:k] if claim_score(r,c)>0]
 def same_sliced_scope(r,c):
@@ -180,7 +176,7 @@ def same_sliced_scope(r,c):
     for key in dimensions.get(view,()):
         if values.get(key) and canonical(values[key]) not in stmt:return False
     return bool(r.get("field") and values.get(r["field"]))
-def bind_claims(ledger,source,req,graph=None,*,scoped=False):
+def bind_claims(ledger,source,req,graph=None):
     bound=[]
     for raw in ledger:
         r=copy.deepcopy(raw);r["reason_codes"]=[];r["hard"]=False
@@ -190,7 +186,7 @@ def bind_claims(ledger,source,req,graph=None,*,scoped=False):
             r["reason_codes"]=codes or ["verified_exact"]
             if not codes:r["proofs"]=[{"card_id":r["evidence_ids"][0],"field":r["field"],"quote":r["original"]["source_quote"]}]
         else:
-            r["candidate_ids"]=relevant_cards(r,source,req,scoped=scoped)
+            r["candidate_ids"]=relevant_cards(r,source,req)
             r["status"]="insufficient"
             if r["kind"]=="unknown" and any(same_sliced_scope(r,c) and c.get("strength")=="DIRECT" for c in source.values() if not source_codes(c,req)):
                 r["status"]="contradicted";r["reason_codes"]=["unknown_conflicts_known"];r["hard"]=True
@@ -363,54 +359,3 @@ def targeted_search(rows,req,source,graph=None):
             for c in chosen:added[c["id"]]=c
             events.append({"claim_id":r["claim_id"],"candidates":len(candidates),"source_ids":[c["id"] for c in chosen]})
     return added,len(events),events
-
-def search_claim_gaps(rows,req,source,graph):
-    """Look for in-scope counterevidence before the lexical result limit."""
-    dbp=retrieval.filenames()[0]
-    if not dbp.is_file():return {},0,[]
-    selected=[r for r in rows if r["kind"]=="fact" and requires_repair(r) and not r["hard"]]
-    added={};events=[];searched={}
-    with sqlite3.connect(f"file:{dbp}?mode=ro",uri=True) as db:
-        for row in selected:
-            dimensions=tuple(canonical(row[key]) for key in ("subject","scope","period","field"))
-            query=" ".join(row[key] for key in ("subject","metric","period","field","statement"))
-            terms=tuple(dict.fromkeys(retrieval.terms(query[:600])))[:60]
-            if not terms:continue
-            key=(dimensions,terms)
-            if key not in searched:
-                if len(searched)>=MAX_RETRIEVALS:continue
-                field=row["field"]
-                def qualifies(payload):
-                    c=json.loads(payload)
-                    return int(c["id"] not in source and not source_codes(c,req)
-                               and (not field or bool(c["values"].get(field)))
-                               and evidence_scope_matches(row,c,field))
-                db.create_function("qualifies",1,qualifies,deterministic=True)
-                phrase=" OR ".join('"'+token+'"' for token in terms)
-                matches=[json.loads(payload) for payload, in db.execute(
-                    "SELECT c.payload FROM lex JOIN card c ON c.idx=lex.rowid-1 "
-                    "WHERE lex MATCH ? AND qualifies(c.payload)=1 ORDER BY bm25(lex),c.idx LIMIT 48",
-                    (phrase,),
-                )]
-                matches.sort(key=lambda c:(graph_binding(c,graph)!="row_bound",-claim_score(row,c),c["id"]))
-                chosen=matches[:3]
-                for c in chosen:added[c["id"]]=c
-                searched[key]=(len(matches),[c["id"] for c in chosen])
-            count,ids=searched[key]
-            events.append({"claim_id":row["claim_id"],"candidates":count,"source_ids":ids})
-    return added,len(searched),events
-
-def carry_unchanged_reviews(rows,previous,source,req):
-    """Keep prior semantic votes only while their exact evidence set is valid."""
-    prior={r["claim_id"]:r for r in previous}
-    retained={}
-    for row in rows:
-        old=prior.get(row["claim_id"])
-        if not should_adjudicate(row) or not old or not should_adjudicate(old):continue
-        if set(row["candidate_ids"])!=set(old["candidate_ids"]):continue
-        if old["status"]=="supported" and (
-            not old.get("proofs") or not all(proof_valid(row,p,source,req) for p in old["proofs"])
-        ):continue
-        retained[row["claim_id"]]=dict(old,candidate_ids=row["candidate_ids"])
-    return retained
-

@@ -44,7 +44,7 @@ def post(port, *, fields=None, origin=None, route="/plan"):
 
 def valid():
     return {
-        "token": app.TOKEN, "mode": "new", "arm": "O-R1",
+        "token": app.TOKEN, "mode": "new",
         "persona": "가상의 예금 고객", "need": "가상의 요구사항",
         "as_of": "2026-12-31",
     }
@@ -86,7 +86,7 @@ def test_rejects_cross_origin_csrf_and_invalid_input(server, monkeypatch):
 def test_form_and_result_html_escape(server, monkeypatch):
     marker = '<script>alert("synthetic")</script>'
     source = "https://www.fsc.go.kr/"
-    def fake_plan(req, arm):
+    def fake_plan(req):
         return {"decision":"propose", "summary": marker,
                 "atomic_claims":[{"kind":"fact","text": marker,"evidence_ids":["fake"]}],
                 "evidence_cards":[{"id":"fake","title":marker,"text":marker,"source_url":source}],
@@ -130,12 +130,12 @@ def test_private_artifacts_ignored_by_git():
 
 def test_persona_only_new_plan_and_discovery_boundary(server, monkeypatch):
     requests = []
-    def fake(req, arm):
-        requests.append((req, arm))
+    def fake(req):
+        requests.append(req)
         return {"decision": "abstain", "summary": "synthetic"}
     synthetic_provider(monkeypatch, fake)
     assert post(server, fields=valid() | {"need": ""})[0] == 303
-    assert requests[-1][0]["need"] and requests[-1][0]["mode"] == "new"
+    assert requests[-1]["need"] and requests[-1]["mode"] == "new"
     st, _, body = request(server, "GET", "/discover")
     assert st == 200 and 'action="/discover"' in body
     fields = {"as_of":"2026-12-31","token":app.TOKEN,"need":"가상 주제","target_institution":""}
@@ -143,6 +143,6 @@ def test_persona_only_new_plan_and_discovery_boundary(server, monkeypatch):
     assert post(server, fields=fields | {"token":"wrong"}, route="/discover")[0] == 403
     assert post(server, fields=fields | {"as_of":"wrong"}, route="/discover")[0] == 422
     assert post(server, fields=fields, route="/discover")[0] == 303
-    req, arm = requests[-1]
-    assert req["mode"] == "discovery" and req["need"] == "가상 주제" and arm == "O-R1"
+    req = requests[-1]
+    assert req["mode"] == "discovery" and req["need"] == "가상 주제"
     assert len(requests) == 2

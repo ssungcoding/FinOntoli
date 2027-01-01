@@ -73,7 +73,7 @@ def _mock_dense_from_local_fts(monkeypatch):
     monkeypatch.setattr(retrieval, "query_vector", query_vector)
 
 
-def test_real_index_common_candidates_and_asserted_graph(monkeypatch):
+def test_real_index_returns_eligible_cards_and_asserted_graph(monkeypatch):
     _indexed_cards()
     if not corpus.ONTOLOGY.is_file():
         pytest.skip("Private ontology not installed")
@@ -91,14 +91,10 @@ def test_real_index_common_candidates_and_asserted_graph(monkeypatch):
     ]
     for query in queries:
         req = {"need": query, "persona": "가상 금융 서비스 고객", "as_of": "2027-01-01"}
-        rag, bpaths, bt = retrieval.retrieve(req, graph=False)
-        ont, opaths, ot = retrieval.retrieve(req, graph=True)
-        assert not bpaths
-        assert bt["candidate_count"] == ot["candidate_count"]
-        assert bt["asof_excluded"] == ot["asof_excluded"]
-        assert len(rag) <= retrieval.K and len(ont) <= retrieval.K
-        assert rag and ont
-        assert all(retrieval.eligible(c, req["as_of"]) for c in rag + ont)
+        ont, opaths, ot = retrieval.retrieve(req)
+        assert 0 < len(ont) <= retrieval.K
+        assert ot["candidate_count"] >= len(ont)
+        assert all(retrieval.eligible(c, req["as_of"]) for c in ont)
         ids = {c["id"] for c in ont}
         for path in opaths:
             assert path["card_id"] in ids
@@ -110,7 +106,7 @@ def test_real_index_common_candidates_and_asserted_graph(monkeypatch):
             if path["predicate"] in {"routeDataset", "topicRoutesDataset", "routeTopic", "personaHasTopic"}:
                 assert path["type"] == "design_route_not_fact"
     req = {"need": queries[0], "persona": "가상 고객", "as_of": "1900-01-01"}
-    cards, paths, stats = retrieval.retrieve(req, graph=True)
+    cards, paths, stats = retrieval.retrieve(req)
     assert not cards and not paths and stats["asof_excluded"] == stats["candidate_count"]
 
 
