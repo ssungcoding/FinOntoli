@@ -32,7 +32,7 @@ def envelope():
 
 
 def test_v2_visible_only_real_claim_verdicts_and_safe_links():
-    out=ui.result({"mode":"discovery","as_of":"2026-12-31"},"O-R1",envelope())
+    out=ui.result({"mode":"discovery","as_of":"2026-12-31"},envelope())
     for expected in ("검증기 v2.0","근거 지지","근거와 상충","검증할 가설","범위·시점 오류","관측 범위 불일치","최종안에서 제외","최종 재검증 완료","href=\"#e-1\"","원문 필드","재검색 · 수정 · 재검증 기록","추가 검색 수 2회","판정 변경 (1건)","최종안 유지","독립 의미 검증 완료","실행 상한"):
         assert expected in out
     assert "SHOULD NEVER APPEAR" not in out and "<script>" not in out
@@ -41,28 +41,30 @@ def test_v2_visible_only_real_claim_verdicts_and_safe_links():
     assert "조회된 근거 ID" in out
 
 
-def test_v1_historical_record_has_no_fake_v2_ledger():
+def test_unversioned_record_has_no_fake_verification_ledger():
     d=envelope();d["verification"]={"status":"partial","checked_claim_count":1}
-    out=ui.result({"mode":"discovery","as_of":"2026-12-31"},"O-R1",d)
-    assert "이전 검증 형식(v1)" in out
+    out=ui.result({"mode":"discovery","as_of":"2026-12-31"},d)
+    assert "검증 상세 기록 없음" in out
     assert 'id="claim-audit"' not in out
     assert "최종 재검증 완료" not in out
 
 
-def test_versioned_examples_not_confused(tmp_path):
-    p=tmp_path/"data/runtime"
-    p.mkdir(parents=True)
-    v2=envelope()
-    past={**v2,"verification":{"status":"passed"}}
-    (p/"discovery_live.json").write_text(json.dumps(past))
+def test_saved_example_must_use_current_static_verifier(tmp_path):
+    folder=tmp_path/"data/runtime"
+    folder.mkdir(parents=True)
+    valid=envelope()
+    valid["arm"]="O-R1"
+    previous={**valid,"verification":{"status":"passed"}}
+    (folder/"discovery_live.json").write_text(json.dumps(previous))
     with patch.object(app,"ROOT",tmp_path):
-        assert app.discovery_example("v2") is None
-        assert app.discovery_example()["verification"]==past["verification"]
-        (p/"discovery_v2_live.json").write_text(json.dumps(v2))
+        assert app.discovery_example() is None
+        path=folder/"discovery_v2_live.json"
+        path.write_text(json.dumps(valid))
         assert app.discovery_example()["verification"]["version"]=="2.0"
-        assert app.discovery_example("v1")["verification"]==past["verification"]
-        assert app.discovery_example("../../etc") is None
-
+        path.write_text(json.dumps({**valid,"arm":"B1-R1"}))
+        assert app.discovery_example() is None
+        path.write_text(json.dumps(previous))
+        assert app.discovery_example() is None
 
 def test_v2_exports_expose_actual_version_and_summary_not_raw_trace():
     d=envelope();r={"mode":"discovery","as_of":"2026-12-31"}

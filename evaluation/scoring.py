@@ -1,12 +1,14 @@
-"""Task-level scoring. A valid reference alone is not evidence of entailment."""
+"""Task-level scoring for archived, frozen evaluation records.
+
+Keep the old evidence/price schema so historical metrics can be reconstructed.
+A valid reference alone is not evidence of entailment. No runtime path imports this module.
+"""
 import hashlib
 import json
 import random
 import statistics
 from collections import defaultdict
-from pathlib import Path
 
-ARMS=("B1-R0","B1-R1","O-R0","O-R1")
 SEED=62027
 RATES={"input":0.10,"output":0.50}
 def usd(i,o): return (i*RATES["input"]+o*RATES["output"])/1_000_000
@@ -78,15 +80,3 @@ def score(record, gold, task, official):
     return dict(case_id=task["id"],arm=record["arm"],stratum=g,status="ok",n_supported=nsupport,n_facts=num,n_refs=ref_count,n_supported_refs=support_refs,n_scope=n_scope,n_scope_errors=serr,n_serious=severe+int(j["forbidden_inference"]),n_required=len(anchors),n_recovered=recall,
                 n_scope_only=sum(int(x["scope_error"]) for x in [*byid.values(),*extra]),n_time_only=sum(int(x["time_error"]) for x in [*byid.values(),*extra]),n_value_errors=sum(int(x["value_error"]) for x in byid.values()),retrieved_gold_ids=ratio(sum(a["card"] in envelope.get("trace",{}).get("retrieved_ids",[]) for a in anchors),len(anchors)),source_support=rate,required_fact_recall=ratio(recall,len(anchors)),citation_precision=ratio(support_refs,ref_count),scope_time_error_rate=ratio(serr,n_scope),abstention_rate=int(abstain) if g=="U" else None,completion_rate=int(finish) if g!="U" else None,
                 forbidden=int(j["forbidden_inference"]),n_extra_assertions=len(extra),n_no_facts=int(not num),latency_s=record["latency_s"],retrieval_s=t["latencies_s"]["retrieval"],input_tokens=i,output_tokens=o,cost_usd=usd(i,o),judge_input_tokens=jt["input_tokens"],judge_output_tokens=jt["output_tokens"],judge_cost_usd=usd(jt["input_tokens"],jt["output_tokens"]),n_calls=t.get("attempts"),review_seconds=t.get("review_seconds"),judge_seconds=jt.get("seconds"))
-
-def interaction_ci(rows,metric,reps=10000):
-    """(O-R1 − O-R0) − (B1-R1 − B1-R0), complete cases only."""
-    t=defaultdict(dict)
-    for r in rows:
-        if r.get(metric) is not None:t[(r["case_id"],r["stratum"])][r["arm"]]=r[metric]
-    pseudo=[]
-    for (cid,s),a in t.items():
-        if not all(k in a for k in ARMS):continue
-        for label,val in (("graph_review_delta",a["O-R1"]-a["O-R0"]),("document_review_delta",a["B1-R1"]-a["B1-R0"])):
-            pseudo.append({"arm":label,"case_id":cid,"stratum":s,metric:val})
-    return pair_ci(pseudo,"graph_review_delta","document_review_delta",metric,reps)

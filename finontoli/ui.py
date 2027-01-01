@@ -1,12 +1,10 @@
 """Server-rendered Korean interface; dynamic text is always escaped."""
 from datetime import date
 from html import escape
-from math import isfinite
 from ipaddress import ip_address
 import re
 from urllib.parse import urlsplit, parse_qsl
 
-ARMS = {"B1-R0": "문서 검색", "B1-R1": "문서 검색 + 검토", "O-R0": "온톨로지 검색", "O-R1": "온톨로지 검색 + 검토"}
 GENERIC_NEED = "구체적인 니즈는 제시되지 않았습니다. 이 가상 고객에게 적합한 신규 금융 서비스 대안 두 가지를 제안하고, 추정한 니즈는 사실이 아닌 검증할 가설로만 표시해 주세요."
 RELATIONS = {
     "issuedBy":"발행 기관", "versionOfProduct":"원 상품", "hasProductVersion":"상품 버전",
@@ -79,7 +77,7 @@ def badge(s, css=""):
 
 
 def shell(title, body, page=""):
-    nav = "".join(f'<a href="{u}"'+(' aria-current="page"' if k==page else '')+f'>{n}</a>' for k,u,n in [('plan','/','기획 작업실'),('discover','/discover','트렌드 기획'),('eval','/evaluation','비교 평가'),('method','/method','이용 안내')])
+    nav = "".join(f'<a href="{u}"'+(' aria-current="page"' if k==page else '')+f'>{n}</a>' for k,u,n in [('plan','/','기획 작업실'),('discover','/discover','트렌드 기획'),('method','/method','이용 안내')])
     return f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} · FinOntoli</title><link rel="stylesheet" href="/ui.css"><link rel="icon" href="data:,"></head><body><a class="skip" href="#content">본문으로</a><header><div class="bar"><a class="brand" href="/" aria-label="FinOntoli 홈"><span class="mark" aria-hidden="true">F</span>FinOntoli</a><nav aria-label="주 메뉴">{nav}</nav><span class="local"><i></i>로컬 워크스페이스</span></div></header><main id="content">{body}</main><footer><div><b>FinOntoli</b><span>공공 근거로 검토하는 금융 서비스 기획</span></div><span>개인정보 입력 금지 · 투자 및 법률 자문 아님</span></footer></body></html>'''
 
 
@@ -116,13 +114,10 @@ def method():
     return shell("이용 안내",'''<div class="crumb">WORKSPACE <span>/</span> FIELD GUIDE</div><div class="hero"><div class="kicker"><span class="tick"></span>FIELD GUIDE</div><h1>근거를 읽는 방법</h1><p>서비스를 결정하기 전에, 확인한 사실과 기획자의 가설을 구분하세요.</p></div><div class="guide"><section class="panel"><div class="cap">01 / 관측 범위</div><h2>누구의 무엇을 측정했나</h2><p>기관 수준의 만족도는 특정 앱 기능의 만족도가 아닙니다. 조사 응답 수를 응답자 수로, 민원 건수를 불만족 비율로 단정하지 않습니다.</p></section><section class="panel"><div class="cap">02 / 시점</div><h2>언제까지 확인했나</h2><p>상품 공시·서비스 공지·법령 시행은 서로 다른 날짜입니다. 스냅샷에 있는 상품이 지금도 판매 중이라는 뜻은 아닙니다.</p></section><section class="panel"><div class="cap">03 / 검토</div><h2>무엇을 아직 모르는가</h2><p>기대 효과는 검증 계획과 함께 가설로 남깁니다. 규정과 정책은 법률 판단이 아니라 담당자에게 확인할 질문입니다.</p></section></div>''',"method")
 
 
-def discover(token, values=None, error="", service_status=None, has_example=False, has_v2=False, has_v1=False):
+def discover(token, values=None, error="", service_status=None, has_example=False):
     v=values or {}; s=service_status or {}
     msg=f'<div class="alert" role="alert">{e(error)}</div>' if error else ""
     demo='<p><a href="/discover/example">저장된 실제 기획서 예시 열기 ↗</a><br><small>저장 결과만 불러오며 API 비용이 들지 않습니다.</small></p>' if has_example else ""
-    if has_v2:
-        demo='<p><a href="/discover/example/v2">검증기 v2 실제 실행 예시 ↗</a><br><small>저장된 결과만 표시합니다.</small></p>'
-        if has_v1:demo+='<p><a href="/discover/example/v1">이전 v1 기획 결과</a></p>'
     count=s.get("card_count"); status=badge(f"로컬 근거 {count:,}개") if isinstance(count,int) and s.get("ready") else ""
     return shell("트렌드 기반 자동 기획서",f'''<div class="crumb">WORKSPACE <span>/</span> DISCOVERY LAB</div><div class="hero"><div class="kicker"><span class="tick"></span>DISCOVERY LAB</div><h1>공개 근거에서 찾는<br class="small"> 다음 금융 서비스.</h1><p>페르소나 없이 시작하세요. 자료에 나타난 신호를 찾아 고객 문제, 제안 기능, 검증 방법을 한 편의 기획서로 묶습니다. 관측 사실과 시장 추세 가설은 구분합니다.</p></div>{msg}<div class="columns"><section class="panel"><div class="cap">01 / DISCOVERY BRIEF</div><h2>트렌드 기반 자동 기획서</h2><form action="/discover" method="post"><input type="hidden" name="token" value="{e(token)}">{field("need","관심 주제 · 선택",v,"비워 두면 연결된 공개자료 범위에서 탐색합니다.",area=True,limit=1200)}{field("target_institution","검토 희망 은행 · 선택",v,"은행명을 입력해도 특정 은행에 맞는 직접 근거가 없으면 업권 수준으로 제안합니다.",limit=150)}<div class="field"><label for="as_of">근거 기준일</label><input id="as_of" name="as_of" type="date" value="{e(v.get("as_of",date.today().isoformat()))}" required></div><div class="action"><button type="submit">자동 기획서 생성 →</button><small>제출하면 설정한 모델 API를 호출합니다.</small></div></form></section><aside><section class="panel dark"><div class="cap">02 / RESEARCH WORKFLOW</div><h2>하나의 기획서로<br>좁혀 갑니다.</h2><ol class="steps"><li><b>근거에서 신호 탐색</b><span>공개 시점과 관측 대상을 확인합니다.</span></li><li><b>은행 또는 업권 범위 결정</b><span>특정 은행의 적합성을 자료가 지지하는지 나눠 봅니다.</span></li><li><b>기획서 검증</b><span>사실·가설·근거 공백과 필요한 실험을 구분합니다.</span></li></ol></section><section class="panel"><div class="cap">SCOPE</div><h3>현재 자료의 범위</h3><p class="muted">고정된 공개자료 스냅샷에서 탐색합니다. 전체 금융시장의 최신 동향이나 개별 은행의 수요를 보장하지 않습니다.</p>{status}{demo}</section></aside></div>''',"discover")
 
@@ -289,8 +284,8 @@ def workflow_panel(data, card_ids=None):
         check+='<p class="muted">최종 원문 대조 사실 '+e(label(v.get("verified_claim_count")))+'개 · 장부 총 '+str(len(seq(v.get("claim_ledger"))))+'개</p>'
         audit=claim_audit_panel(v,card_ids)+audit_iteration_panel(v,card_ids)
     else:
-        check+='<p class="muted">이전 검증 형식(v1). 주장별 판정 장부나 재검색 반복 기록은 이 결과에 저장되지 않았습니다.</p>'
-    ver_label="검증기 v"+str(version) if v2 else "이전 검증 기록 · v1"
+        check+='<p class="muted">검증 상세 기록 없음. 주장별 판정 장부나 재검색 반복 기록은 이 결과에 저장되지 않았습니다.</p>'
+    ver_label="검증기 v"+str(version) if v2 else "상세 검증 기록 없음"
     nodes=f'<ol class="workflow">{"".join(rows)}</ol>'
     path_html=(f'<details><summary>실행된 노드 경로 ({len(rows)}단계)</summary>{nodes}</details>' if v2 else '<h3>실행된 노드 경로</h3>'+nodes)
     return f'<section id="workflow" class="panel report"><div class="cap">AGENT / LANGGRAPH · {e(ver_label)}</div><h2>에이전트 검증 기록</h2><p class="muted">실제로 실행된 단계와 점검 결과입니다. 모델의 내부 추론이나 준법 인증이 아닙니다.</p>{check}{audit}{path_html}</section>'
@@ -392,7 +387,7 @@ def markdown_memo(req,data):
                 val=v.get(key)
                 if isinstance(val,int):out.append(title+": "+str(val)+"회")
             if isinstance(v.get("final_reverified"),bool):out.append("최종 재검증: "+("완료 (유지한 문구·원문 무결성)" if v["final_reverified"] else "미확인"))
-        else:out.append("이전 검증 형식(v1)으로, 검증기 v2의 장부는 저장되지 않았습니다.")
+        else:out.append("주장별 상세 검증 장부는 저장되지 않았습니다.")
         for issue in seq(v.get("issues")):
             if isinstance(issue,dict):out.append("- 확인 사항: "+md_text(issue.get("reason")))
         if data.get("abstention_reason"):out.append("- 보류 사유: "+md_text(data["abstention_reason"]))
@@ -400,7 +395,7 @@ def markdown_memo(req,data):
     return "\n".join(out)
 
 
-def result(req, arm, result, archived="", memo_url=""):
+def result(req, result, archived="", memo_url=""):
     d=result.get("decision"); dt={"propose":"기획안 제안","partial":"조건부 제안","abstain":"근거 부족 · 보류"}.get(d,"상태 미확인")
     esc=lambda key: e(label(result.get(key)))
     alts=[]
@@ -454,96 +449,12 @@ def result(req, arm, result, archived="", memo_url=""):
     design=discovery_document(result,ids) if is_discovery else f'''<section id="ideas" class="panel report"><div class="cap">01 / DESIGN OPTIONS</div><h2>제안 대안</h2>{('<p class="warn">'+esc("abstention_reason")+'</p>') if result.get("abstention_reason") else ''}<div class="two">{''.join(alts) or '<p class="muted">확정할 수 있는 대안이 없습니다.</p>'}</div>{('<p><b>선택 및 근거</b>　'+esc("selected")+' · '+esc("selection_reason")+'</p>') if result.get("selected") or result.get("selection_reason") else ''}</section>'''
     workflow=workflow_panel(result,ids)
     download=(f'<a class="button" href="{e(memo_url)}" download>기획서 .md 저장 ↓</a> <a class="button" href="{e(memo_url[:-3]+".pdf")}" download>기획서 PDF 저장 ↓</a>') if is_discovery and memo_url and result.get("planning_document") else ""
-    return shell("기획 결과",f'''<div class="crumb"><a href="/">WORKSPACE</a> <span>/</span> PLANNING REPORT</div><div class="hero compact"><div class="kicker"><span class="tick"></span>{"트렌드 기반 자동 기획서" if is_discovery else "기획 결과"}</div><h1>{e((result.get("planning_document") or {}).get("service_name") or dt) if is_discovery else e(dt)}</h1><p>{esc("summary")}</p><div class="tags">{badge(archived) if archived else ""}{badge(dt) if is_discovery else ""}{badge("트렌드 기반 단일 기획서" if is_discovery else "신규 서비스" if req['mode']=='new' else "기존 서비스 개선")}{badge(req["as_of"]+" 기준")}{badge(ARMS[arm])}{badge(model_label)}{badge("니즈 미지정 · 가설 탐색") if req.get("need")==GENERIC_NEED else ""}</div></div>
+    return shell("기획 결과",f'''<div class="crumb"><a href="/">WORKSPACE</a> <span>/</span> PLANNING REPORT</div><div class="hero compact"><div class="kicker"><span class="tick"></span>{"트렌드 기반 자동 기획서" if is_discovery else "기획 결과"}</div><h1>{e((result.get("planning_document") or {}).get("service_name") or dt) if is_discovery else e(dt)}</h1><p>{esc("summary")}</p><div class="tags">{badge(archived) if archived else ""}{badge(dt) if is_discovery else ""}{badge("트렌드 기반 단일 기획서" if is_discovery else "신규 서비스" if req['mode']=='new' else "기존 서비스 개선")}{badge(req["as_of"]+" 기준")}{badge("정적 온톨로지 · 독립 검증")}{badge(model_label)}{badge("니즈 미지정 · 가설 탐색") if req.get("need")==GENERIC_NEED else ""}</div></div>
     <nav class="jump" aria-label="결과 목차"><a href="#ideas">{"기획서" if is_discovery else "제안 대안"}</a><a href="#claims">사실과 가설</a><a href="#sources">근거 카드 {len(cards)}</a><a href="#review">검증 계획</a>{'<a href="#workflow">검증 에이전트</a>' if workflow else ""}</nav>
     {download}{design}
     <section id="claims" class="panel report"><div class="cap">02 / CLAIM LEDGER</div><h2>사실과 가설</h2>{''.join(cl) or '<p class="muted">기록된 주장이 없습니다.</p>'}</section>
     <section id="sources" class="panel report"><div class="cap">03 / SOURCE CARDS</div><h2>근거 카드 <small>{len(cards)}</small></h2><p class="muted">자료가 관측한 범위와 시점을 함께 확인하세요. 현재 판매 여부나 실제 고객 효과를 보증하지 않습니다.</p>{''.join(references) or '<p class="muted">확인된 근거가 없습니다.</p>'}</section>
     <section id="review" class="panel report"><div class="cap">04 / VERIFICATION</div><h2>검증 계획과 한계</h2><dl>{exp}</dl><h3>한계·추가 확인</h3>{bullets(result.get("limitations"))}{path_panel}<h3>조회·검수 기록</h3>{review}<p class="muted">법령 검토는 담당자에게 확인할 질문이며 준수 판정이 아닙니다.</p></section>{workflow}<a class="button" href="{'/discover' if is_discovery else '/'}">새 기획 시작 →</a>''',"discover" if is_discovery else "plan")
-
-def metric(x, style="number"):
-    if not isinstance(x,(float,int)) or isinstance(x,bool) or not isfinite(x):
-        return "미측정"
-    if style=="rate":
-        return f"{100*x:.1f}%"
-    if style=="pp":
-        return f"{100*x:+.1f}%p"
-    if style=="usd":
-        return f"${x:,.4f}"
-    return f"{x:,.2f}".rstrip("0").rstrip(".") if isinstance(x,float) else f"{x:,}"
-
-
-def compare_cases(case_ids, selected, left, right, reports, question=None):
-    def options(opts, default):
-        return "".join(f'<option value="{e(key)}"'+(" selected" if key==default else "")+f'>{e(value)}</option>' for key,value in opts)
-    question=question or {}
-    brief="".join(f"<dt>{title}</dt><dd>{e(question[k])}</dd>" for k,title in [("persona","가상 고객"),("need","기획 요청"),("as_of","기준일"),("current_service","현행 서비스"),("change_hypothesis","변경 가설")] if question.get(k))
-    if brief:brief='<h3>두 조건에 공통으로 준 입력</h3><dl>'+brief+'</dl>'
-    group_names={"N":"신규","R":"개선","U":"근거 부족"}
-    available=[("","과제를 선택해 주세요")]+[(k,group_names.get(k[0],"과제")+" · "+k) for k in case_ids]
-    choices=list(ARMS.items())
-    box=[]
-    for arm, result in reports:
-        base=f'<div class="cap">{e(arm)}</div><h3>{e(ARMS[arm])}</h3>'
-        if not result:
-            box.append('<article class="alternative">'+base+'<p>이 조건의 완료된 결과가 없습니다.</p></article>'); continue
-        dec={"propose":"제안","partial":"조건부 제안","abstain":"보류"}.get(result.get("decision"),"미확인")
-        claims=[]
-        for c in seq(result.get("atomic_claims")):
-            if not isinstance(c,dict):continue
-            name={"fact":"사실","hypothesis":"가설","missing":"근거 부족"}.get(c.get("kind"),"미분류")
-            claims.append(name+" · "+str(c.get("text",""))+(" ["+", ".join(str(i) for i in seq(c.get("evidence_ids")))+"]" if c.get("evidence_ids") else ""))
-        refs=[]
-        for c in seq(result.get("evidence_cards")):
-            if not isinstance(c,dict):continue
-            url=safe_url(c.get("source_url"));title=e(label(c.get("title")))
-            anchor=f'<a href="{e(url)}" target="_blank" rel="noopener noreferrer">{title}</a>' if url else title
-            refs.append(f'<li>{anchor}<br><small>{e(label(c.get("id")))} · {e(label(c.get("scope")))} · {e(label(c.get("observed_at")))}</small></li>')
-        box.append('<article class="alternative">'+base+badge(dec)+f'<p><a href="/evaluation/report?case={e(selected)}&amp;left={e(arm)}">전체 기획안·온톨로지 경로 보기 ↗</a></p><p>{e(label(result.get("summary")))}</p><h3>대안</h3>'+bullets([str(a.get("title",""))+" · "+str(a.get("description","")) for a in seq(result.get("alternatives")) if isinstance(a,dict)])+'<details><summary>사실과 가설</summary>'+bullets(claims)+'</details><details><summary>인용·검색 근거</summary><ul>'+''.join(refs)+'</ul></details><details><summary>한계·추가 확인</summary>'+bullets(result.get("limitations"))+'</details></article>')
-    return f'<section class="panel report" id="compare"><div class="cap">PAIRED CASES / LOCAL ONLY</div><h2>같은 과제의 실제 응답 비교</h2><p class="muted">완료된 저장 결과만 불러옵니다. 모델을 다시 호출하지 않습니다.</p><form action="/evaluation#compare" method="get"><div class="field"><label for="case">과제</label><select id="case" name="case">{options(available,selected)}</select></div><div class="two"><div class="field"><label for="left">비교 조건 1</label><select id="left" name="left">{options(choices,left)}</select></div><div class="field"><label for="right">비교 조건 2</label><select id="right" name="right">{options(choices,right)}</select></div></div><button type="submit">저장 결과 비교</button></form>{brief}<div class="two compare">{"".join(box)}</div></section>'
-
-
-def unit_comparison(original, alternate, unit_audit):
-    if not isinstance(original,dict):
-        return ""
-    heading="사후 단위 처리 민감도" if unit_audit else "사전 고정 원평가"
-    if not isinstance(alternate,dict):
-        return f'<section class="panel report"><div class="cap">SCORING BASIS</div><h2>{heading}</h2><p>기록된 원평가 결과입니다. 단위 처리 민감도 결과는 아직 확인되지 않았습니다.</p></section>'
-    def getsp(s,a):
-        return ((s.get("arms") or {}).get(a,{}).get("metrics") or {}).get("source_support")
-    rows="".join(f'<tr><th scope="row">{e(a)}</th><td>{metric(getsp(original,a),"rate")}</td><td>{metric(getsp(alternate,a),"rate")}</td></tr>' for a in ARMS)
-    a0=original.get("primary_contrast") or {};a1=alternate.get("primary_contrast") or {}
-    def line(c):
-        ci=seq(c.get("ci95"))
-        return metric(c.get("estimate"),"pp")+(" ["+metric(ci[0],"pp")+" ~ "+metric(ci[1],"pp")+"]" if len(ci)==2 else "")+" · n="+metric(c.get("n_paired"))
-    return f'<section class="panel report"><div class="cap">SCORING BASIS / SENSITIVITY</div><h2>{heading}</h2><p>원평가는 사전에 고정했습니다. 사후 민감도 분석은 같은 응답과 기존 자동 판정을 그대로 두고, 개별 필드의 단위를 근거 카드 전체의 단위와 잘못 비교한 경우만 다시 계산합니다. 독립 실험이나 추가 모델 호출이 아닙니다.</p><div class="jump"><a href="/evaluation">사전 고정 원평가 보기</a><a href="/evaluation?scoring=unit_audit">사후 단위 민감도 보기</a></div><details open><summary>원문 지지율: 채점 방식별 비교</summary><div class="scroll" tabindex="0"><table><thead><tr><th>조건</th><th>사전 고정</th><th>사후 단위 처리</th></tr></thead><tbody>{rows}</tbody></table></div><p>주 대비(O-R1 − B1-R1, 95% CI): 원평가 {e(line(a0))} / 사후 {e(line(a1))}</p><p>판정이 바뀐 근거 연결 {metric(alternate.get("changed_reference_bindings"))}개 · 영향받은 과제×조건 {metric(alternate.get("affected_case_arm_outputs"))}건</p></details></section>'
-
-
-def evaluation(data, comparison="", *, original=None, alternate=None, unit_audit=False):
-    intro='<div class="crumb">WORKSPACE <span>/</span> BENCHMARK</div><div class="hero compact"><div class="kicker"><span class="tick"></span>BENCHMARK</div><h1>기존 실험의 측정 기록.</h1><p>문서 검색과 온톨로지 검색을 비교했던 과거 실험 결과입니다. 현재 기획 작업실은 정적 온톨로지 검색과 검증을 사용하며, 이 화면은 새로운 요청을 실행하지 않습니다.</p></div>'
-    intro+=unit_comparison(original,alternate,unit_audit)
-    if not data:
-        msg=("아직 평가가 실행되지 않았습니다. 로컬 평가 완료 후 결과가 표시됩니다." if data is None else "평가 파일의 형식을 확인할 수 없습니다. 수치 대신 이 상태를 표시합니다.")
-        return shell("비교 평가",intro+f'<section class="panel"><div class="cap">MEASUREMENT STATUS</div><h2>실측 결과 미확인</h2><p>{e(msg)}</p></section>'+comparison,"eval")
-    methods=[("원문 지지율 (자동 평가)","source_support","rate"),("지지율 분모가 있는 과제","source_support_eligible","number"),("필수 사실 회수율","required_fact_recall","rate"),("범위·시점 오류율","scope_time_error_rate","rate"),("정당 보류율","abstention_rate","rate"),("완수율","completion_rate","rate"),("인용 정밀도","citation_precision","rate"),("중앙 지연(초)","latency_p50_s","number"),("95백분위 지연(초)","latency_p95_s","number"),("생성 입력 토큰 합계","input_tokens","number"),("생성 출력 토큰 합계","output_tokens","number"),("생성 추정 비용 합계(USD)","cost_usd","usd"),("자동 평가 추정 비용 합계(USD)","judge_cost_usd","usd")]
-    arms=data["arms"]
-    def armval(a,metricname=None):
-        row=arms.get(a) or {}
-        if not isinstance(row,dict):return None
-        return row.get(metricname) if metricname else (row.get("metrics") or {})
-    rows='<tr><th scope="row">시도 / 유효 과제</th>'+''.join(f'<td>{metric(armval(a,"n_attempted"))} / {metric(armval(a,"n_valid"))}</td>' for a in ARMS)+'</tr>'
-    for name,k,t in methods:
-        rows+=f'<tr><th scope="row">{name}</th>'+''.join(f'<td>{metric((armval(a) or {}).get(k),t)}</td>' for a in ARMS)+'</tr>'
-    contrast=data.get("primary_contrast") or {}
-    ci=seq(contrast.get("ci95"))
-    contrasttext=(metric(contrast.get("estimate"),"pp")+" (95% CI "+metric(ci[0],"pp")+" ~ "+metric(ci[1],"pp")+")") if len(ci)==2 and contrast.get("estimate") is not None else "미측정"
-    hr=data.get("human_review") or {}; human="미측정" if not hr.get("count") else "기록 "+metric(hr.get("count"))+"건 · "+str(hr.get("status") or "상태 미확인")
-    is_judged="blinded" in str(data.get("metric_method",""))
-    how=("모델·방식 이름을 가린 동일 모델의 자동 검수와 독립적인 근거 필드 대조를 결합했습니다. 사람 평가가 아니며 원문 의미를 잘못 판정할 수 있습니다." if is_judged else "구조화 필드의 자동 대조는 원문 전체에 대한 의미 판정이나 금융 전문가의 평가가 아닙니다.")
-    runtime=[f'{f.get("case_id","")} / {f.get("arm","")} · {f.get("phase","")} · {f.get("error_type","")}' for f in seq(data.get("runtime_failures")) if isinstance(f,dict)]
-    failures=[f'{f.get("case_id","")} / {f.get("arm","")} · {f.get("code","")}' for f in seq(data.get("failures")) if isinstance(f,dict)]
-    return shell("비교 평가",intro+f'''<section class="panel report"><div class="cap">METRICS / LOCAL AUDIT</div><h2>실측 비교표</h2><p class="muted">{e(how)} 비율의 분모가 없을 때는 미측정으로 표시합니다. 비용은 가격표 기반 추정이며 청구액이 아닙니다.</p><p><b>{e("평가 완료" if data.get("complete") else "평가 상태: 완료 미확인")}</b> · 유효 출력 {metric(data.get("n_valid"))} / 계획 {metric(data.get("planned_outputs"))}개</p><div class="tags">{badge("모델: "+label(data.get("model_id")))}{badge("코퍼스: "+label(data.get("snapshot_id")))}{badge("평가: "+label(data.get("eval_version")))}{badge("분할: "+label(data.get("split")))}</div><div class="scroll" tabindex="0" aria-label="조건별 측정값 표"><table><thead><tr><th scope="col">지표</th>{''.join(f'<th scope="col">{e(a)}<br><small>{e(n)}</small></th>' for a,n in ARMS.items())}</tr></thead><tbody>{rows}</tbody></table></div><h3>주 비교: 동일 검토에서 온톨로지의 차이</h3><p>원문 지지율 차이 {e(contrasttext)} · 짝지은 과제 {metric(contrast.get("n_paired"))}개</p><p>사람 평가: {e(human)}</p><details><summary>실행 실패 ({len(runtime)})</summary>{bullets(runtime)}</details><details><summary>기획·보류 요건 미달 예시 ({len(failures)})</summary>{bullets(failures)}</details></section>'''+comparison,"eval")
-
 
 STYLE = """
 :root{color-scheme:light;--ink:#142b2e;--muted:#546867;--teal:#066d61;--line:#d5dfdc;--canvas:#f5f7f2;--paper:#fff;--lime:#c8f996;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}

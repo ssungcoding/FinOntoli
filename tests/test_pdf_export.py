@@ -24,7 +24,7 @@ def sample():
             "evidence_cards":[{"id":id,"title":"합성 근거","source_url":"https://www.fsc.go.kr/","observed_at":"2026","scope":"가상 관측","limit":"가상 범위"}],
             "atomic_claims":[{"id":"T1","kind":"fact","metric":"측정값","value":"10","unit":"건","evidence_ids":[id]}],
             "workflow_trace":[{"node":"verify_evidence","status":"partial"}],
-            "verification":{"checked_claim_count":1,"status":"partial"}}
+            "verification":{"version":"2.1","checked_claim_count":1,"status":"partial"}}
 
 def test_pdf_preserves_claim_and_protects_private_text():
     raw=build_pdf({"mode":"discovery","as_of":"2026-12-31"},sample())
@@ -57,7 +57,7 @@ def test_discovery_exports_retained_changes_without_a_description():
 
 def test_pdf_actual_http_export_without_provider():
     with TemporaryDirectory() as t, patch.object(app,"ROOT",Path(t)):
-        p=Path(t)/"data/runtime/discovery_live.json"
+        p=Path(t)/"data/runtime/discovery_v2_live.json"
         p.parent.mkdir(parents=True)
         p.write_text(json.dumps(sample(),ensure_ascii=False),encoding="utf-8")
         server=app.ThreadingHTTPServer(("127.0.0.1",0),app.Handler)
@@ -73,7 +73,7 @@ def test_pdf_actual_http_export_without_provider():
             assert status==200 and raw.startswith(b"%PDF")
             assert headers["Content-Type"]=="application/pdf"
             assert headers["Content-Disposition"].endswith('FinOntoli-service-plan.pdf"')
-            key=app.remember(({"mode":"discovery","as_of":"2026-12-31"},"O-R1",sample()))
+            key=app.remember(({"mode":"discovery","as_of":"2026-12-31"},sample()))
             assert hit("/result/"+key+"/memo.pdf")[0]==200
             assert hit("/result/not-a-real-token/memo.pdf")[0]==404
         finally:

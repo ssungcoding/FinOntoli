@@ -1,14 +1,7 @@
 """UI and HTTP contract tests. All examples here are deliberately synthetic."""
-import json
-import os
-import re
-import sys
-import tempfile
 import threading
 import unittest
 from http.client import HTTPConnection
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urlencode
 
@@ -19,7 +12,7 @@ from finontoli import ui
 class RenderingTests(unittest.TestCase):
     def test_no_html_or_private_source_callbacks(self):
         bad = '<script>alert(1)</script>'
-        html = ui.result({"mode":"new","as_of":"2026-01-01"},"O-R1",{
+        html = ui.result({"mode":"new","as_of":"2026-01-01"},{
             "decision":"partial","summary":bad,
             "atomic_claims":[{"kind":"fact","text":bad,"evidence_ids":["card"]}],
             "evidence_cards":[{"id":"card","title":bad,"source_url":"https://drive.google.com/file/d/private"}]})
@@ -31,40 +24,7 @@ class RenderingTests(unittest.TestCase):
         self.assertEqual(ui.safe_url("https://www.fss.or.kr/"), "https://www.fss.or.kr/")
         for x in ["javascript:alert(1)","file:///etc/hosts","http://127.0.0.1:8501","http://127.1:9000","https://app.notion.com/p/123","https://user:pass@a.kr","http://localhost/a","https://[::1]/","https://drive.google.com/x","//x.com","https://inv\nid.example/"]:
             self.assertFalse(ui.safe_url(x),x)
-    def test_metrics_empty_zero_and_human_labels(self):
-        self.assertEqual(ui.metric(None,"rate"),"미측정")
-        self.assertEqual(ui.metric(0,"rate"),"0.0%")
-        self.assertIn("아직 평가가 실행되지", ui.evaluation(None))
-        html=ui.evaluation({"schema_version":1,"arms":{"O-R1":{"n_valid":0,"metrics":{"source_support":0}}}})
-        self.assertIn("사람 평가: 미측정",html)
-        self.assertIn("0.0%",html)
-    def test_saved_pair_compares_frozen_prompt_without_planner(self):
-        with tempfile.TemporaryDirectory() as tmp,patch.object(app,"ROOT",Path(tmp)):
-            folder=Path(tmp)/"outputs/evaluation/heldout"
-            folder.mkdir(parents=True)
-            case={"id":"N01","split":"heldout","input":{"persona":"가상 고객","need":"<script>질문</script>","as_of":"2026-01-01"}}
-            (folder.parent/"cases.json").write_text(json.dumps([case]),encoding="utf-8")
-            sample={"case_id":"N01","arm":"B1-R1","answer":{"decision":"partial","summary":"테스트 요약"}}
-            (folder/"N01__B1-R1.answer.json").write_text(json.dumps(sample),encoding="utf-8")
-            html=app.eval_case_comparison({"case":["N01"]})
-            self.assertIn("테스트 요약",html)
-            self.assertIn("이 조건의 완료된 결과가 없습니다.",html)
-            self.assertIn("&lt;script&gt;질문&lt;/script&gt;",html)
-            self.assertNotIn("테스트 요약",app.eval_case_comparison({"case":["../../tmp/N01"]}))
 
-    def test_locked_metrics_and_posthoc_unit_sensitivity_not_substituted(self):
-        base={"schema_version":1,"arms":{"O-R1":{"n_valid":1,"metrics":{"source_support":0.25}}},"primary_contrast":{"n_paired":1,"estimate":0.1,"ci95":[0,0.2]}}
-        audited={**base,"is_prespecified_primary":False,"changed_reference_bindings":1,"affected_case_arm_outputs":1,"arms":{"O-R1":{"n_valid":1,"metrics":{"source_support":0.75}}}}
-        both=ui.evaluation(base,original=base,alternate=audited)
-        self.assertIn("사전 고정 원평가",both)
-        self.assertIn("사후 단위 처리",both)
-        self.assertIn("25.0%",both)
-        self.assertIn("75.0%",both)
-        self.assertIn("독립 실험이나 추가 모델 호출이 아닙니다",both)
-        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{"FINONTOLI_EVAL_SUMMARY":str(Path(tmp)/"summary.json")}):
-            path=Path(tmp)/"summary_unit_audit.json";path.write_text(json.dumps(base))
-            self.assertIs(app.read_scores(True),False)
-            path.write_text(json.dumps(audited));self.assertEqual(app.read_scores(True)["changed_reference_bindings"],1)
 
     def test_scope_validation(self):
         base=dict(ui.PRESETS["redesign"],as_of="2026-01-01")
@@ -72,15 +32,6 @@ class RenderingTests(unittest.TestCase):
         with self.assertRaises(ValueError):app.check_form(dict(base,as_of="yesterday"))
         with self.assertRaises(ValueError):app.check_form(dict(base,persona="A"*1201))
         self.assertEqual(app.check_form(dict(base,mode="new"))["current_service"],"")
-    def test_absent_score_file_and_bad_schema(self):
-        with tempfile.TemporaryDirectory() as t:
-            path=Path(t)/"benchmark.json"
-            with patch.dict(os.environ,{"FINONTOLI_EVAL_SUMMARY":str(path)}):
-                self.assertIsNone(app.read_scores())
-                path.write_text("{}",encoding="utf-8")
-                self.assertIs(app.read_scores(),False)
-                path.write_text(json.dumps({"schema_version":1,"arms":{}}),encoding="utf-8")
-                self.assertEqual(app.read_scores()["schema_version"],1)
 
 
 class HttpTests(unittest.TestCase):
@@ -103,7 +54,7 @@ class HttpTests(unittest.TestCase):
     def test_health_and_pages(self):
         self.assertEqual(self.hit("GET","/")[1]["Referrer-Policy"],"same-origin")
         self.assertEqual(self.hit("GET","/health")[2],'{"status":"ok"}')
-        for path in ["/","/?example=redesign","/evaluation","/method","/ui.css"]:
+        for path in ["/","/?example=redesign","/method","/ui.css"]:
             with self.subTest(path=path):
                 self.assertEqual(self.hit("GET",path)[0],200)
         self.assertIn("모바일 적금의 금리 조건 안내 화면",self.hit("GET","/?example=redesign")[2])
@@ -112,6 +63,13 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.hit("POST","/plan",{"token":"한글"})[0],403)
         self.assertEqual(self.hit("POST","/plan",{"token":app.TOKEN},{"Origin":"null"})[0],403)
         self.assertEqual(self.hit("POST","/plan",{"token":app.TOKEN},{"Origin":"https://foreign.test"})[0],403)
+    def test_historical_routes_not_exposed(self):
+        for path in ("/evaluation", "/evaluation/report", "/discover/example/v1"):
+            self.assertEqual(self.hit("GET", path)[0], 404)
+        for path in ("/", "/discover"):
+            self.assertNotIn('href="/evaluation"', self.hit("GET", path)[2])
+            self.assertNotIn('href="/discover/example/v1"', self.hit("GET", path)[2])
+
     def test_planning_routes_expose_one_strategy(self):
         for page, endpoint in (("/", "/plan"), ("/discover", "/discover")):
             status, _, html = self.hit("GET", page)

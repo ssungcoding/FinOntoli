@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import secrets
 import threading
@@ -95,89 +94,20 @@ def service_status():
         return {}
 
 
-def read_scores(unit_audit=False):
-    path = Path(os.getenv("FINONTOLI_EVAL_SUMMARY") or ROOT / "outputs/evaluation/results/summary.json")
-    if unit_audit:
-        path=path.with_name("summary_unit_audit.json")
-    if not path.exists():
-        return None
-    try:
-        if path.stat().st_size > 8_000_000:
-            return False
-        data = json.loads(path.read_text(encoding="utf-8"))
-        valid=isinstance(data,dict) and data.get("schema_version")==1 and isinstance(data.get("arms"),dict)
-        if unit_audit:valid=valid and data.get("is_prespecified_primary") is False
-        return data if valid else False
-    except (OSError, ValueError):
-        return False
-
-
-def eval_case_comparison(q, full=False):
-    """Read only completed local held-out answers; never execute the planner here."""
-    split = "pilot" if full and q.get("split",["heldout"])[0]=="pilot" else "heldout"
-    folder = ROOT / "outputs/evaluation" / split
-    pattern = re.compile(r"^([PNRU][0-9]{2})__(B1-R0|B1-R1|O-R0|O-R1)\.answer\.json$")
-    available = {}
-    try:
-        for path in folder.glob("*.answer.json"):
-            match = pattern.fullmatch(path.name)
-            if match and path.is_file() and not path.is_symlink():
-                available.setdefault(match[1], {})[match[2]] = path
-    except OSError:
-        return ""
-    if not available:
-        return ""
-    case=q.get("case", [""])[0]
-    left=q.get("left", ["B1-R1"])[0]
-    right=q.get("right", ["O-R1"])[0]
-    if left not in ui.ARMS: left="B1-R1"
-    if right not in ui.ARMS: right="O-R1"
-    reports=[]
-    if case in available:
-        for arm in (left,right):
-            file=available[case].get(arm)
-            try:
-                item=json.loads(file.read_text(encoding="utf-8")) if file and file.stat().st_size < 2000000 else None
-            except (OSError,ValueError):
-                item=None
-            answer=item.get("answer") if isinstance(item,dict) and item.get("case_id")==case and item.get("arm")==arm else None
-            reports.append((arm,answer if isinstance(answer,dict) else None))
-    question={}
-    casefile=folder.parent/"cases.json"
-    if case in available and casefile.is_file() and not casefile.is_symlink():
-        try:
-            items=json.loads(casefile.read_text(encoding="utf-8")) if casefile.stat().st_size<2000000 else []
-            for item in items:
-                if isinstance(item,dict) and item.get("id")==case and item.get("split")==split and isinstance(item.get("input"),dict):
-                    question={k:v[:1800] for k,v in item["input"].items() if k in ("mode","persona","need","as_of","current_service","change_hypothesis") and isinstance(v,str)}
-                    break
-        except (OSError,ValueError):
-            pass
-    if full:
-        if not reports or not question.get("mode") or not question.get("as_of"):
-            return ""
-        arm,answer=reports[0]
-        return ui.result(question, arm, answer, archived=("파일럿" if split=="pilot" else "본평가")+" 저장 결과 · "+case) if answer else ""
-    return ui.compare_cases(sorted(available), case, left, right, reports, question)
-
-
-def discovery_example(version=None):
+def discovery_example():
     """Optional, explicitly named local artifact produced by a completed live workflow."""
-    if version is None:
-        return discovery_example("v2") or discovery_example("v1")
-    if version not in ("v1","v2"):return None
-    path=ROOT/"data/runtime"/("discovery_v2_live.json" if version=="v2" else "discovery_live.json")
+    path=ROOT/"data/runtime/discovery_v2_live.json"
     try:
         if not path.is_file() or path.is_symlink() or path.stat().st_size>6000000:return None
         obj=json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(obj,dict):return None
         out=obj.get("result",obj)
         if not isinstance(out,dict) or out.get("mode")!="discovery" or not isinstance(out.get("workflow_trace"),list):return None
-        if out.get("decision") not in {"propose","partial","abstain"} or out.get("arm","O-R1") not in ui.ARMS:return None
+        if out.get("decision") not in {"propose","partial","abstain"} or out.get("arm")!="O-R1":return None
         date.fromisoformat(str(out.get("as_of","")))
         verification=out.get("verification") or {}
         is_v2=isinstance(verification,dict) and str(verification.get("version","")).startswith("2")
-        if (version=="v2")!=is_v2:return None
+        if not is_v2:return None
         return out
     except (OSError,ValueError,TypeError):
         return None
@@ -225,11 +155,10 @@ class Handler(BaseHTTPRequestHandler):
         if path.path == "/":
             return self.reply(ui.compose(TOKEN, ui.PRESETS.get(q.get("example", [""])[0], {}), service_status=service_status()))
         if path.path == "/discover":
-            return self.reply(ui.discover(TOKEN,service_status=service_status(),has_example=bool(discovery_example()),has_v2=bool(discovery_example("v2")),has_v1=bool(discovery_example("v1"))))
-        example_route=re.fullmatch(r"/discover/example(?:/(v1|v2))?(?:/memo\.(md|pdf))?",path.path)
+            return self.reply(ui.discover(TOKEN,service_status=service_status(),has_example=bool(discovery_example())))
+        example_route=re.fullmatch(r"/discover/example(?:/memo\.(md|pdf))?",path.path)
         if example_route:
-            requested_version=example_route.group(1)
-            answer=discovery_example(requested_version)
+            answer=discovery_example()
             if not answer:return self.reply(ui.notice("실행 예시가 없습니다","이 로컬 설치에 완료된 트렌드 기획 예시가 없습니다."),404)
             req={"mode":"discovery","as_of":answer["as_of"]}
             if path.path.endswith("/memo.pdf"):
@@ -237,16 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.path.endswith("/memo.md"):
                 md=ui.markdown_memo(req,answer)
                 return self.reply(md,mime="text/markdown; charset=utf-8",download=True) if md else self.reply("저장할 문서가 없습니다.",404)
-            prefix="/discover/example"+("/"+requested_version if requested_version else "")
-            return self.reply(ui.result(req,answer.get("arm","O-R1"),answer,archived="이전에 실제 생성한 예시 · 재호출 없음",memo_url=prefix+"/memo.md"))
-        if path.path == "/evaluation/report":
-            rendered=eval_case_comparison(q,full=True)
-            return self.reply(rendered or ui.notice("평가 결과가 없습니다", "완료된 로컬 평가 결과에서 과제와 조건을 골라 주세요."), 200 if rendered else 404)
-        if path.path == "/evaluation":
-            original=read_scores()
-            alternate=read_scores(unit_audit=True)
-            use_audit=(q.get("scoring",["original"])[0]=="unit_audit" and isinstance(alternate,dict))
-            return self.reply(ui.evaluation(alternate if use_audit else original,eval_case_comparison(q),original=original,alternate=alternate,unit_audit=use_audit))
+            return self.reply(ui.result(req,answer,archived="이전에 실제 생성한 예시 · 재호출 없음",memo_url="/discover/example/memo.md"))
         if path.path == "/method":
             return self.reply(ui.method())
         if path.path.startswith("/result/"):
@@ -256,13 +176,13 @@ class Handler(BaseHTTPRequestHandler):
             token=tail[:-9] if is_pdf else tail[:-8] if is_memo else tail
             value=recalled(token) if re.fullmatch(r"[A-Za-z0-9_-]+",token) else None
             if value:
-                req,arm,data=value
+                req,data=value
                 if is_pdf:
                     return self.pdf_reply(req,data)
                 if is_memo:
                     memo=ui.markdown_memo(req,data) if req.get("mode")=="discovery" else ""
                     return self.reply(memo,mime="text/markdown; charset=utf-8",download=True) if memo else self.reply("저장할 기획서가 없습니다.",404)
-                return self.reply(ui.result(req,arm,data,memo_url="/result/"+token+"/memo.md"))
+                return self.reply(ui.result(req,data,memo_url="/result/"+token+"/memo.md"))
             return self.reply(ui.notice("결과 보관 시간이 끝났습니다", "생성한 기획안은 이 로컬 서버의 메모리에 30분 동안만 보관됩니다. 다시 작성해 주세요."), 404)
         return self.reply(ui.notice("페이지를 찾지 못했습니다", "기획 작업실에서 다시 시작해 주세요."), 404)
     def do_POST(self):
@@ -295,7 +215,7 @@ class Handler(BaseHTTPRequestHandler):
             proposal = run_interactive(req)
             if not isinstance(proposal, dict) or proposal.get("decision") not in {"propose","partial","abstain"}:
                 raise RuntimeError("unexpected output")
-            key = remember((req, "O-R1", proposal))
+            key = remember((req, proposal))
         except Exception as exc:
             # Provider messages may contain raw request data or keys; never echo them.
             reason = getattr(exc, "code", "")
