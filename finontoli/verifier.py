@@ -142,7 +142,7 @@ def exact_codes(row,source,req,graph=None):
     f=c0.get("field","");value=c.get("values",{}).get(f,"")
     if not value or not c0.get("source_quote") or c0["source_quote"] not in value:codes.append("wrong_quote")
     else:
-        reconstructed,flags=planner.audit({"decision":"abstain","atomic_claims":[{"kind":"fact","text":"","card_id":"E1","field":f,"quote":c0["source_quote"]}]},[c],req)
+        reconstructed,flags=planner.audit({"decision":"abstain","atomic_claims":[{"kind":"fact","text":"","card_id":"E1","field":f,"quote":c0["source_quote"]}]},[c],req,qualified_records=(c0.get("display_policy")=="scoped_source_v1"))
         ref=reconstructed[0]
         fields={"measured_subject":"wrong_subject","scope":"wrong_scope","scope_limit":"wrong_scope","dimensions":"wrong_scope","period":"wrong_period","as_of":"wrong_period","metric":"wrong_scope","value":"wrong_value","unit":"wrong_unit","denominator":"wrong_scope","text":"wrong_statement","source_quote":"wrong_quote","evidence_ids":"invalid_citation"}
         codes.extend(code for key,code in fields.items() if c0.get(key)!=ref.get(key))

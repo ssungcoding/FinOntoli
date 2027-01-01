@@ -52,7 +52,7 @@ def unit_for(c,field):
     if field.endswith("_count"):return "건"
     if field in {"measured_value","value_raw","value_numeric"}:return c["unit"]
     return ""
-def audit(d,cards,req):
+def audit(d,cards,req,*,qualified_records=False):
     mapped={f"E{i}":c for i,c in enumerate(cards,1)};out=[];flags=[]
     for i,a in enumerate(d["atomic_claims"],1):
         typ=a["kind"];text=co.public_text(a["text"],420);c=mapped.get(a["card_id"])
@@ -68,10 +68,21 @@ def audit(d,cards,req):
             if len(value)>420:usable=co.public_text(value[:390],390)+"… (원문 확인)"
             label=co.LABELS.get(field,field);period=c["observed_at"] or "관측시점 미상"
             groups={"sem_survey_answer_distribution":["answer_raw","nonblank_answer_record_count"],"sem_survey_choice_distribution":["choice_text","denominator_answer_count"],"sem_product_rate_comparison":["deposit_term_months","rate_type_name","accumulation_name"],"sem_complaint_observations":["category_path","measure_label_raw","value_period","period_role","reporting_period"],"sem_published_indicators":["population","sample_n","denominator_scope"],"sem_service_notices":["event_type","event_date","interpretation"]}
+            if qualified_records:
+                # These are published row grain fields, not model-generated labels.
+                keys={"sem_product_rate_comparison":("product_name",),"sem_product_channel":("product_name",),"sem_product_versions":("product_name",),
+                      "sem_legal_provisions":("law_name","article_number"),"sem_regulatory_design_review":("law_name","article_number"),
+                      "sem_regulatory_designations":("service_name","provider_as_published","designation_date"),
+                      "sem_survey_answer_distribution":("question_text",),"sem_survey_choice_distribution":("question_text",),"sem_published_indicators":("indicator_name",)}
+                groups[c["view"]]=list(dict.fromkeys([*groups.get(c["view"],[]),*keys.get(c["view"],())]))
             dims={k:c["values"][k] for k in groups.get(c["view"],[]) if k!=field and c["values"].get(k)}
             contextual=" / ".join(co.LABELS.get(k,k)+": "+v for k,v in dims.items())
             ctext=f"{c['measured_subject']} · {c['title']} ({period}, {c['scope']}): {label} = {usable}" + (f" [{contextual}]" if contextual else "")
-            out.append({"id":f"C{i}","kind":"fact","text":ctext,"evidence_ids":[c["id"]],"measured_subject":c["measured_subject"],"scope":c["scope"],"metric":label,"value":value,"unit":unit_for(c,field),"period":c["observed_at"],"as_of":req["as_of"],"field":field,"source_quote":quoted,"denominator":c["denominator"] if field.endswith(("_pct","_count")) or field=="measured_value" else "","scope_limit":c["limit"],"dimensions":dims})
+            if qualified_records:
+                from . import adaptive_search as graph, record_identity as identity
+                note=identity.limit_label(c,req,graph.needs(req),graph.VIEWS,graph.scope_grade)
+                if note:ctext=f"[{note}] "+ctext
+            out.append({"id":f"C{i}","kind":"fact","text":ctext,"evidence_ids":[c["id"]],"measured_subject":c["measured_subject"],"scope":c["scope"],"metric":label,"value":value,"unit":unit_for(c,field),"period":c["observed_at"],"as_of":req["as_of"],"field":field,"source_quote":quoted,"denominator":c["denominator"] if field.endswith(("_pct","_count")) or field=="measured_value" else "","scope_limit":c["limit"],"dimensions":dims,**({"display_policy":"scoped_source_v1"} if qualified_records else {})})
         else:out.append({"id":f"C{i}","kind":typ,"text":text,"evidence_ids":[]})
     if d["decision"]!="abstain":
         if len(d["alternatives"])!=2 or len({a["title"] for a in d["alternatives"]})!=2:flags.append("두 대안이 서로 구별되지 않음")

@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, replace
 
 
-from . import retrieval as rt, working_graph as old
+from . import retrieval as rt, working_graph as old, record_identity as rid
 
 MAX_EXTRA = 3
 MAX_CARDS = rt.K + MAX_EXTRA
@@ -21,6 +21,7 @@ MAX_HITS = 48
 
 # Each route is tied to the grain of an existing semantic view.
 ROUTES = {
+    "designation": (r"지정(?:일|\s*(?:기록|사례|이력|일자|당시))", "regulatory_designations", "지정 기록 서비스 지정일"),
     "conditions": (r"가입\s*(?:조건|자격|채널|대상|경로|가능)|(?:우대|자동이체|급여이체|납입|만기)\s*(?:조건|요건|실적|한도|제한)|한도|자격|우대조건",
                    "product_versions product_channel postal_product ibk_product_sheet_cell", "가입 조건 자격 우대 요건 한도"),
     "rate": (r"기본\s*(?:금리|이율)|최고\s*(?:금리|이율)|단리|복리|적용이율|(?:금리|이율)\s*(?:수치|비교|몇|확인)",
@@ -34,13 +35,14 @@ ROUTES = {
     "complaint": (r"민원|분쟁", "complaint_observations", "민원 건수 범주 분기"),
     "survey": (r"만족도|설문|조사\s*(?:수치|결과|평균|대상)|응답|금융\s*이해력|공표\s*지표",
                "published_indicators survey_answer_distribution survey_choice_distribution survey_scopes", "조사 모집단 지표 응답"),
-    "rule": (r"법령|규제|조문|준법|광고\s*검토|검토\s*질문|소비자\s*보호",
+    "rule": (r"법령|규제|조문|제\s*\d+\s*조|준법|광고\s*검토|검토\s*질문|소비자\s*보호",
              "regulatory_design_review legal_provisions regulatory_interpretations law_revision", "법령 검토 조문 적용 범위"),
 }
 VIEWS = {key: {"sem_"+s for s in route[1].split()} for key, route in ROUTES.items()}
 FACETS = {
     "conditions": {"join_member", "join_way", "channel_published", "special_conditions", "customer_eligibility", "min_term_raw", "max_term_raw","max_limit_raw"},
     "rate": {"base_rate_pct", "max_rate_pct", "value_raw"},
+    "designation": {"service_name","designation_date","interpretation","provider_as_published"},
     "faq": {"answer"}, "notice": {"body", "interpretation", "posted_date","event_date", "sales_end_date", "status_evidence"},
     "case": {"description", "headline", "opinion_as_published","year_month"}, "complaint": {"value_raw"},
     "survey": {"measured_value", "answer_record_count", "answer_record_share_pct", "choice_answer_count", "choice_share_pct", "unit_of_analysis","reference_period","population","unit","denominator_answer_count","nonblank_answer_record_count","denominator_scope"},
@@ -119,9 +121,11 @@ class Need:
     month: str = ""
     cohort: str = ""
     fields: frozenset[str] = frozenset()
+    record: str = ""
+    article: str = ""
 
     def label(self):
-        return ":".join(x for x in (self.route,self.term,self.year,self.month,self.cohort) if x)
+        return ":".join(x for x in (self.route,self.term,self.year,self.month,self.cohort,self.record,self.article) if x)
 
 def needs(req):
     text=req["need"]+" "+req.get("current_service","")
@@ -141,7 +145,11 @@ def needs(req):
         for t in term if route=="rate" and term else [""]:
             for y,m in periods:
                 groups=sorted(old.cohorts(explicit)) if route=="survey" else []
-                for cohort in groups if len(groups)>1 else [""]:out.append(Need(route,t,y,m,cohort))
+                selectors=rid.selectors(explicit,route)
+                refs=rid.articles(explicit) if route=="rule" else []
+                for cohort in groups if len(groups)>1 else [""]:
+                    for name,art in rid.source_pairs(explicit,route,selectors,refs):
+                        out.append(Need(route,t,y,m,cohort,record=name,article=art))
     return out[:12] if len(out)<=12 else []  # too many dimensions: do not assert coverage
 
 def period_matches(c,need):
@@ -180,7 +188,7 @@ def scope_grade(c,req,need):
     if c["view"] not in VIEWS[need.route] or not field_fit(c,need):return 0
     bank=req.get("target_institution","")
     direct=bank_key(c["measured_subject"])==bank_key(bank) if bank else True
-    if need.route=="rule":direct=True  # legal source is the issuing authority, not target bank
+    if need.route in {"rule","designation"}:direct=True  # legal source is the issuing authority, not target bank
     elif need.route in {"rate","conditions","faq","notice","case","complaint"}:
         if req.get("target_product"):
             direct=direct and product_match(c,req)
@@ -215,7 +223,7 @@ def scope_grade(c,req,need):
         lo,hi=c.get("effective_from",""),c.get("effective_to","")
         if lo and (not old.valid_iso(lo) or lo>req["as_of"]):direct=False
         if hi and (not old.valid_iso(hi) or hi<req["as_of"]):direct=False
-    return 2 if direct and period_matches(c,need) else 1
+    return 2 if direct and period_matches(c,need) and rid.identity_ok(c,req,need) else 1
 
 def relevance(c,req,need):
     terms=query_terms(req["need"]+" "+req.get("target_product",""))
@@ -256,6 +264,10 @@ def search(req,need,query):
         exact=[]
         if req.get("target_product") and need.route in {"conditions","rate","faq","notice","case"}:
             exact=[json.loads(p) for p, in db.execute("SELECT c.payload FROM card c WHERE "+where+" AND exact_target(c.payload)=1 ORDER BY c.idx LIMIT ?",(*params,MAX_HITS))]
+        # A named record may not be in the first generic BM25 results. Execute
+        # the structured source identity gate before LIMIT, not after truncation.
+        if need.record or need.article or need.route=="designation":
+            exact.extend(json.loads(p) for p, in db.execute("SELECT c.payload FROM card c WHERE "+where+" AND direct_grade(c.payload)=1 ORDER BY c.idx LIMIT ?",(*params,MAX_HITS)))
         direct=[];lex=[]
         if tokens:
             phrase=" OR ".join('"'+t+'"' for t in tokens)
@@ -310,7 +322,7 @@ class Graph(old.WorkingGraph):
                     if label and len(label)<70 and any(t in label.lower() for t in terms):
                         labels.append(label)
         anchors=list(dict.fromkeys(labels))[:3]
-        return " ".join([self.req.get("target_institution",""),self.req.get("target_product",""),need.term,need.year,need.month,*field_terms,*anchors,*([need.cohort] if need.cohort else sorted(old.requested_cohorts(self.req))),ROUTES[need.route][2],self.req["need"]])[:600]
+        return " ".join([self.req.get("target_institution",""),self.req.get("target_product",""),need.term,need.year,need.month,need.record,need.article,*field_terms,*anchors,*([need.cohort] if need.cohort else sorted(old.requested_cohorts(self.req))),ROUTES[need.route][2],self.req["need"]])[:600]
 
 
 def prepare(req,seed,*,base,read_cards,lookup=search,mode="dynamic"):
@@ -356,7 +368,7 @@ def prepare(req,seed,*,base,read_cards,lookup=search,mode="dynamic"):
             if grade!=2 or not any(
                 any(c["values"].get(field) for field in fields) for fields, _ in missing
             ):continue
-            if not match and need.route in {"faq","case","notice","rule","survey"}:continue
+            if not match and need.route in {"faq","case","notice","rule","survey","designation"}:continue
             if not g.accept(c):continue
             if k in g.conflicted:continue
             extras.append(k);added.append(k)
@@ -422,7 +434,16 @@ def requirement_coverage(req,trace,facts):
     }
 
 def uncovered_requirements(req,trace,facts):
-    return [name for name,covered in requirement_coverage(req,trace,facts).items() if not all(covered)]
+    missing=[name for name,covered in requirement_coverage(req,trace,facts).items() if not all(covered)]
+    # A historical designation cannot by itself establish today's independent
+    # approval or operating status. Do not silently convert a dated event into
+    # a positive present-tense coverage claim.
+    rows=[f for f in facts if f.get("kind")=="fact"]
+    if (rows and any(name.split(":")[0]=="designation" for name in trace.get("direct_by_need",{}))
+        and all(f.get("field") in FACETS["designation"] for f in rows)
+        and re.search(r"(?:현재|지금|오늘).{0,24}(?:영업|승인|판매|운영)|다른.{0,24}승인",req["need"])):
+        missing.append("현재 상태의 독립 관측")
+    return missing
 
 def conservative_plan_allowed(req,trace,facts):
     """A safe partial requires source coverage, not merely a nonempty fact list."""
