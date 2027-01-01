@@ -8,6 +8,23 @@ from . import fresh_compare as f
 
 
 class FreshScoring(unittest.TestCase):
+    def test_separate_cohort_leaves_original_intact_and_rejects_reused_questions(self):
+        from . import scoring as sc
+        with tempfile.TemporaryDirectory() as tmp:
+            original=Path(tmp)/"holdout"
+            next_cohort=original.with_name("holdout_next")
+            tasks=[{"id":f"{stratum}{i}","input":{"need":f"질문 {stratum}{i}"}} for stratum in "NRU" for i in range(8)]
+            gold=[{"id":task["id"],"stratum":task["id"][0]} for task in tasks]
+            sc.write(original/"cases.json",[{"input":{"need":"이전 질문"}}])
+            sc.write(next_cohort/"cases.json",tasks)
+            sc.write(next_cohort/"gold.json",gold)
+            sc.write(next_cohort/"manifest.json",{"cases_sha":sc.digest(next_cohort/"cases.json"),"gold_sha":sc.digest(next_cohort/"gold.json")})
+            with patch.object(f,"PRIVATE",original),patch.object(f.old,"objects",return_value=([],{})):
+                self.assertEqual(f.cases("fresh","next")[0],tasks)
+                sc.write(original/"cases.json",[{"input":{"need":" 질문 \n N0 "}}])
+                with self.assertRaisesRegex(RuntimeError,"repeated tasks"):
+                    f.cases("fresh","next")
+
     def test_preregistered_alternate_field(self):
         answer={"atomic_claims":[{"id":"a","kind":"fact","field":"f","evidence_ids":["alt"]}]}
         gold={"anchors":[{"card":"orig","field":"f","accepted_sources":[{"card":"orig","field":"f"},{"card":"alt","field":"f"}]}]}

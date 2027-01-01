@@ -9,6 +9,7 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal,InvalidOperation
 from . import corpus as co, retrieval, planner
 
@@ -155,15 +156,19 @@ def claim_score(r,c):
     if r["field"] and c.get("values",{}).get(r["field"]):score+=5
     if r["period"] and canonical(r["period"])==canonical(c.get("observed_at")):score+=3
     return score
-def relevant_cards(r,source,req,k=5):
+def relevant_cards(r,source,req,k=5,*,scoped=False):
     if r["original"]:return [i for i in r["evidence_ids"] if i in source]
     eligible=[c for c in source.values() if not source_codes(c,req)]
+    if scoped and r["kind"]=="fact":
+        field=r["field"]
+        eligible=[c for c in eligible if (not field or c["values"].get(field))
+                  and evidence_scope_matches(r,c,field)]
     ranked=sorted(eligible,key=lambda c:(-claim_score(r,c),c["id"]))
     return [c["id"] for c in ranked[:k] if claim_score(r,c)>0]
 def same_sliced_scope(r,c):
     """Strong equivalence only: do not promote fuzzy matches to proof of a contradiction."""
     if not r.get("subject") or canonical(r["subject"])!=canonical(c.get("measured_subject")):return False
-    if not r.get("period") or canonical(r["period"])!=canonical(c.get("observed_at")):return False
+    if not r.get("period") or period_key(r["period"])!=period_key(c.get("observed_at")):return False
     if not r.get("scope") or canonical(r["scope"])!=canonical(c.get("scope")):return False
     values=c.get("values",{});stmt=canonical(r.get("statement"));view=c.get("view","")
     # Same institution, observation grain and date do not identify product/term/answer/category.
@@ -175,7 +180,7 @@ def same_sliced_scope(r,c):
     for key in dimensions.get(view,()):
         if values.get(key) and canonical(values[key]) not in stmt:return False
     return bool(r.get("field") and values.get(r["field"]))
-def bind_claims(ledger,source,req,graph=None):
+def bind_claims(ledger,source,req,graph=None,*,scoped=False):
     bound=[]
     for raw in ledger:
         r=copy.deepcopy(raw);r["reason_codes"]=[];r["hard"]=False
@@ -185,7 +190,7 @@ def bind_claims(ledger,source,req,graph=None):
             r["reason_codes"]=codes or ["verified_exact"]
             if not codes:r["proofs"]=[{"card_id":r["evidence_ids"][0],"field":r["field"],"quote":r["original"]["source_quote"]}]
         else:
-            r["candidate_ids"]=relevant_cards(r,source,req)
+            r["candidate_ids"]=relevant_cards(r,source,req,scoped=scoped)
             r["status"]="insufficient"
             if r["kind"]=="unknown" and any(same_sliced_scope(r,c) and c.get("strength")=="DIRECT" for c in source.values() if not source_codes(c,req)):
                 r["status"]="contradicted";r["reason_codes"]=["unknown_conflicts_known"];r["hard"]=True
@@ -241,30 +246,49 @@ def adjudicate(ledger,seg,source,req):
         if isinstance(raw.get("bank_evidence_ids"),list):raw["bank_evidence_ids"]=[reverse.get(i,i) if isinstance(i,str) else i for i in raw["bank_evidence_ids"]]
     return raw,usage
 def period_key(value):
-    s=re.sub(r"\s+","",str(value or ""))
-    m=re.fullmatch(r"(20\d{2}|19\d{2})\s*(?:년|[-./])?\s*(0?[1-9]|1[0-2])?\s*(?:월)?(?:[-./]?(0?[1-9]|[12]\d|3[01])일?)?",s.strip())
-    if not m:return canonical(s)
-    return "-".join([m[1]]+[f"{int(x):02}" for x in m.groups()[1:] if x])
+    s=canonical(value)
+    for pattern in (r"(\d{4})(?:[-./](\d{1,2})(?:[-./](\d{1,2}))?)?",
+                    r"(\d{4})년(?:(\d{1,2})월(?:(\d{1,2})일)?)?"):
+        match=re.fullmatch(pattern,s)
+        if match:
+            year,month,day=match.groups()
+            try:
+                stamp=date(int(year),int(month or 1),int(day or 1))
+            except ValueError:
+                return s
+            return stamp.isoformat()[:10 if day else 7 if month else 4]
+    return s
 def subject_matches(subject,c):
     actual=canonical(c.get("measured_subject"));product=canonical(c.get("values",{}).get("product_name") or c.get("product_name",""))
     asked=canonical(subject)
     values=c.get("values",{})
     entities={canonical(values.get(k)) for k in ("population","named_product","source_product_name","service_name","product_name") if values.get(k)}
     return bool(asked and (asked==actual or asked in entities or product and asked in {product,actual+product,product+actual}))
+
+def evidence_scope_matches(r,c,field):
+    if r.get("subject") and not subject_matches(r["subject"],c):
+        return False
+    values=c.get("values",{})
+    if r.get("period"):
+        date_fields={"event_date","posted_date","published_at","article_effective_date","effective_date","promulgation_date"}
+        observed=values[field] if field in date_fields and values.get(field) else c.get("observed_at","")
+        dates={period_key(observed)}
+        period_fields={"reference_period","disclosure_month","value_period"}
+        if any(term in r["statement"] for term in ("중단","예정","시행","발생")):
+            period_fields.add("event_date")
+        dates.update(period_key(values[key]) for key in period_fields if values.get(key))
+        if period_key(r["period"]) not in dates:
+            return False
+    scopes={canonical(c.get("scope")),canonical(values.get("population")),canonical(values.get("denominator_scope"))}
+    return not r.get("scope") or canonical(r["scope"]) in scopes
+
 def proof_valid(r,e,source,req):
     if not isinstance(e,dict) or set(PROOF["required"])-e.keys() or any(not isinstance(e[k],str) or not e[k] for k in PROOF["required"]):return False
     c=source.get(e["card_id"])
     if not c or e["card_id"] not in r["candidate_ids"] or source_codes(c,req):return False
     f=e["field"];quoted=e["quote"];value=c.get("values",{}).get(f,"")
     if not value or len(quoted)>420 or quoted not in public(value,420):return False
-    if r.get("subject") and not subject_matches(r["subject"],c):return False
-    if r.get("period"):
-        period=period_key(r["period"]);dates={period_key(c.get("observed_at",""))}
-        if f in {"event_date","posted_date","published_at","article_effective_date","effective_date","promulgation_date"} and c.get("values",{}).get(f):dates={period_key(c["values"][f])}
-        for key in ("event_date","posted_date","published_at","reference_period","value_period","disclosure_month","article_effective_date","effective_date","promulgation_date"):
-            if c.get("values",{}).get(key) and (key==f or key in {"reference_period","disclosure_month","value_period"} or key=="event_date" and any(t in r["statement"] for t in ("중단","예정","시행","발생"))):dates.add(period_key(c["values"][key]))
-        if period not in dates:return False
-    if r.get("scope") and canonical(r["scope"]) not in {canonical(c.get("scope")),canonical(c.get("values",{}).get("population")),canonical(c.get("values",{}).get("denominator_scope"))}:return False
+    if not evidence_scope_matches(r,c,f):return False
     if r.get("field") and f!=r["field"]:return False
     vals=c.get("values",{});stmt=canonical(r["statement"])
     # Product/term/answer cells do not represent the entire bank or questionnaire.
@@ -339,4 +363,54 @@ def targeted_search(rows,req,source,graph=None):
             for c in chosen:added[c["id"]]=c
             events.append({"claim_id":r["claim_id"],"candidates":len(candidates),"source_ids":[c["id"] for c in chosen]})
     return added,len(events),events
+
+def search_claim_gaps(rows,req,source,graph):
+    """Look for in-scope counterevidence before the lexical result limit."""
+    dbp=retrieval.filenames()[0]
+    if not dbp.is_file():return {},0,[]
+    selected=[r for r in rows if r["kind"]=="fact" and requires_repair(r) and not r["hard"]]
+    added={};events=[];searched={}
+    with sqlite3.connect(f"file:{dbp}?mode=ro",uri=True) as db:
+        for row in selected:
+            dimensions=tuple(canonical(row[key]) for key in ("subject","scope","period","field"))
+            query=" ".join(row[key] for key in ("subject","metric","period","field","statement"))
+            terms=tuple(dict.fromkeys(retrieval.terms(query[:600])))[:60]
+            if not terms:continue
+            key=(dimensions,terms)
+            if key not in searched:
+                if len(searched)>=MAX_RETRIEVALS:continue
+                field=row["field"]
+                def qualifies(payload):
+                    c=json.loads(payload)
+                    return int(c["id"] not in source and not source_codes(c,req)
+                               and (not field or bool(c["values"].get(field)))
+                               and evidence_scope_matches(row,c,field))
+                db.create_function("qualifies",1,qualifies,deterministic=True)
+                phrase=" OR ".join('"'+token+'"' for token in terms)
+                matches=[json.loads(payload) for payload, in db.execute(
+                    "SELECT c.payload FROM lex JOIN card c ON c.idx=lex.rowid-1 "
+                    "WHERE lex MATCH ? AND qualifies(c.payload)=1 ORDER BY bm25(lex),c.idx LIMIT 48",
+                    (phrase,),
+                )]
+                matches.sort(key=lambda c:(graph_binding(c,graph)!="row_bound",-claim_score(row,c),c["id"]))
+                chosen=matches[:3]
+                for c in chosen:added[c["id"]]=c
+                searched[key]=(len(matches),[c["id"] for c in chosen])
+            count,ids=searched[key]
+            events.append({"claim_id":row["claim_id"],"candidates":count,"source_ids":ids})
+    return added,len(searched),events
+
+def carry_unchanged_reviews(rows,previous,source,req):
+    """Keep prior semantic votes only while their exact evidence set is valid."""
+    prior={r["claim_id"]:r for r in previous}
+    retained={}
+    for row in rows:
+        old=prior.get(row["claim_id"])
+        if not should_adjudicate(row) or not old or not should_adjudicate(old):continue
+        if set(row["candidate_ids"])!=set(old["candidate_ids"]):continue
+        if old["status"]=="supported" and (
+            not old.get("proofs") or not all(proof_valid(row,p,source,req) for p in old["proofs"])
+        ):continue
+        retained[row["claim_id"]]=dict(old,candidate_ids=row["candidate_ids"])
+    return retained
 

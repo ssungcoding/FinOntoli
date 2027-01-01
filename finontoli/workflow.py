@@ -265,6 +265,7 @@ class V2State(PlanningState,total=False):
     repaired:bool
     verification_failed:bool
     no_model_abstain:bool
+    previous_ledger:list
 
 def v2_graph():
     return retrieval.graph_data(str(co.ONTOLOGY),co.ONTOLOGY.stat().st_mtime_ns) if co.ONTOLOGY.is_file() else None
@@ -285,6 +286,7 @@ def working_graph_node(state):
 def validate_v2(state):
     out=validate_node(state)
     out["config"]["working_graph"]=state.get("config",{}).get("working_graph","static")
+    out["config"]["scoped_review"]=out["config"]["working_graph"] in {"dynamic","dynamic_v2_no_search"}
     out["config"]["max_iterations"]=min(v2.MAX_ITERATIONS,max(0,int(state.get("config",{}).get("max_iterations",v2.MAX_ITERATIONS))))
     return out
 def add_usage(result,usage,role):
@@ -326,31 +328,50 @@ def extract_v2(state):
                  result=p,segments=seg,ledger=ledger,source=source,extract_ok=ok,verifier_calls=int(orig!="abstain" and any(not (s["structured"] or {}).get("kind")=="fact" for s in seg)),
                  original_decision=orig,iteration=0,retrieval_count=0,retrieval_events=[],history=[],no_model_abstain=(orig=="abstain"))
 def bind_v2(state):
-    rows=v2.bind_claims(state["ledger"],state["source"],state["req"],v2_graph())
+    rows=v2.bind_claims(state["ledger"],state["source"],state["req"],v2_graph(),
+                       scoped=state["config"].get("scoped_review",False))
     hard=sum(r["hard"] for r in rows);bound=sum(r.get("graph_status")=="row_bound" for r in rows)
     return event(state,"bind_evidence","ok" if not hard else "issues",f"정확 원문/시점/단위/범위 대조 · 온톨로지 행 연결 {bound}개 · 강제 차단 {hard}개",ledger=rows)
 def adjudicate_v2(state):
     p=copy.deepcopy(state["result"]);rows=state["ledger"];ok=state.get("extract_ok",False)
     calls=state.get("verifier_calls",0);review=None;usage=None;failed=False
+    prior=state.get("previous_ledger")
+    retained=v2.carry_unchanged_reviews(rows,prior,state["source"],state["req"]) if prior else {}
     if state.get("no_model_abstain"):
         valid=True
     elif not ok or calls>=v2.MAX_VERIFIER_CALLS:
         rows=[dict(r,status="insufficient",reason_codes=["verifier_output_invalid"]) if v2.should_adjudicate(r) else r for r in rows]
         valid=False;failed=True
     else:
-        review,usage=v2.adjudicate(rows,state["segments"],state["source"],state["req"])
-        calls+=1
-        rows,valid=v2.apply_adjudication(rows,review,state["source"],state["req"])
+        pending=[r for r in rows if r["claim_id"] not in retained and v2.should_adjudicate(r)] if prior else rows
+        if prior and not pending:
+            review=state.get("review")
+            rows=[retained.get(r["claim_id"],r) for r in rows]
+            valid=True
+        else:
+            review,usage=v2.adjudicate(pending,state["segments"],state["source"],state["req"])
+            calls+=1
+            evaluated,valid=v2.apply_adjudication(pending,review,state["source"],state["req"])
+            if prior:
+                revised=retained | {r["claim_id"]:r for r in evaluated}
+                rows=[revised.get(r["claim_id"],r) for r in rows]
+                # A malformed revision fails closed for its claims without invalidating
+                # prior certificates whose evidence is unchanged.
+                if not valid:
+                    failed=True
+                    valid=True
+            else:
+                rows=evaluated
         graph=v2_graph()
         for r in rows:
             if not r.get("original") and r.get("proofs"):
                 r["graph_status"]="row_bound" if any(v2.graph_binding(state["source"][i],graph)=="row_bound" for i in r["evidence_ids"] if i in state["source"]) else "table_only"
-        failed=not valid
+        failed=failed or not valid
         add_usage(p,usage,"context_adjudicator")
     history=[*state.get("history",[]),{"iteration":state.get("iteration",0),"claims":[{k:r.get(k) for k in ("claim_id","status","reason_codes","evidence_ids")} for r in rows]}]
     good=sum(r["status"]=="supported" for r in rows);bad=sum(v2.requires_repair(r) for r in rows)
     return event(state,"adjudicate_claims","unavailable" if failed else "issues" if bad else "passed",
-                 f"근거 지지 {good}개 · 보류/수정 대상 {bad}개 · 반복 {state.get('iteration',0)}",
+                 f"근거 지지 {good}개 · 보류/수정 대상 {bad}개 · 이전 판정 유지 {len(retained)}개 · 반복 {state.get('iteration',0)}",
                  result=p,ledger=rows,review=review,adjudication_ok=valid,verification_failed=failed,verifier_calls=calls,history=history)
 def after_adjudicate(state):
     if not state.get("adjudication_ok") or state.get("no_model_abstain"):return "repair_or_abstain"
@@ -358,7 +379,9 @@ def after_adjudicate(state):
     return "repair_or_abstain"
 def retrieve_counterevidence(state):
     p=copy.deepcopy(state["result"]);source=dict(state["source"])
-    added,n,events=v2.targeted_search(state["ledger"],state["req"],source,v2_graph())
+    scoped=state["config"].get("scoped_review",False)
+    search=v2.search_claim_gaps if scoped else v2.targeted_search
+    added,n,events=search(state["ledger"],state["req"],source,v2_graph())
     source.update({k:c for k,c in added.items() if k==c.get("id") and not v2.source_codes(c,state["req"])})
     added_ids=set(added)
     if state.get("config",{}).get("working_graph") in {"dynamic","dynamic_v1","dynamic_v2_no_search"}:
@@ -367,7 +390,9 @@ def retrieve_counterevidence(state):
         events=[dict(e,source_ids=[k for k in e.get("source_ids",[]) if k in added_ids]) for e in events]
     return event(state,"targeted_retrieval","ok" if added_ids else "insufficient",
                  f"동일 스냅샷 FTS·범위 제한 {n}개 질의 · 추가 원문 {len(added_ids)}개",
-                 result=p,source=source,iteration=state["iteration"]+1,retrieval_count=state.get("retrieval_count",0)+n,retrieval_events=[*state.get("retrieval_events",[]),*events])
+                 result=p,source=source,iteration=state["iteration"]+1,retrieval_count=state.get("retrieval_count",0)+n,
+                 retrieval_events=[*state.get("retrieval_events",[]),*events],
+                 previous_ledger=state["ledger"] if scoped else [])
 def clear_proposal(p,req,arm):
     safe=no_evidence(req,arm)
     for key in ("summary","alternatives","selected","selection_reason","experiment","limitations","abstention_reason","decision"):p[key]=copy.deepcopy(safe[key])
@@ -519,7 +544,7 @@ def final_gate(state):
         entries.append({k:r.get(k) for k in ("claim_id","segment_id","section","kind","statement","status","reason_codes","evidence_ids","subject","scope","period","metric","field","value","unit","graph_status","source_claim_id")} | {"retained":not v2.requires_repair(r) and any(s["segment_id"]==r["segment_id"] and (s["section"],s["statement"]) in retained for s in state["segments"])})
     status="unavailable" if state.get("verification_failed") else "abstained" if p["decision"]=="abstain" else "partial" if issues or state.get("repaired") else "passed"
     verification={"version":v2.VERSION,"status":status,"source_checks":"passed" if not bad_facts else "issues_found",
-                  "semantic_review":"not_run" if state.get("no_model_abstain") else "completed" if state.get("adjudication_ok") else "unavailable",
+                  "semantic_review":"not_run" if state.get("no_model_abstain") else "unavailable" if state.get("verification_failed") else "completed",
                   "checked_claim_count":sum(r["kind"]=="fact" for r in rows),"verified_claim_count":len(source_facts),"verified_narrative_fact_count":sum(r["kind"]=="fact" and not r.get("original") and r["status"]=="supported" and r["segment_id"] in used_segments for r in rows) if not integrity_fail else 0,"removed_claims":list(dict.fromkeys(removed)),"issues":issues,
                   "claim_ledger":entries,"iterations":state.get("iteration",0),"retrieval_count":state.get("retrieval_count",0),"retrieval_events":state.get("retrieval_events",[]),
                   "verifier_calls":state.get("verifier_calls",0),"history":state.get("history",[]),"final_reverified":bool(rebound) and not integrity_fail and all(r["status"]=="supported" and not r["hard"] for r in rebound),"final_integrity_safe":all(r["status"]=="supported" and not r["hard"] for r in rebound),
@@ -570,7 +595,7 @@ def verify_existing(result,req,*,config=None):
     """Verification-only entry for controlled same-draft tests. No new planning call."""
     from langsmith import tracing_context
     cfg=config or {}
-    initial={"req":req,"request":req,"arm":result.get("arm","O-R1"),"config":{"trace_metrics":False,"max_iterations":min(v2.MAX_ITERATIONS,max(0,int(cfg.get("max_iterations",v2.MAX_ITERATIONS))))},"result":copy.deepcopy(result),"opportunity":None,"workflow_trace":[],"started":time.monotonic()}
+    initial={"req":req,"request":req,"arm":result.get("arm","O-R1"),"config":{"trace_metrics":False,"scoped_review":bool(cfg.get("scoped_review")),"max_iterations":min(v2.MAX_ITERATIONS,max(0,int(cfg.get("max_iterations",v2.MAX_ITERATIONS))))},"result":copy.deepcopy(result),"opportunity":None,"workflow_trace":[],"started":time.monotonic()}
     with tracing_context(enabled=False):state=build_workflow(verify_only=True).invoke(initial,config={"recursion_limit":24})
     return state["result"]
 

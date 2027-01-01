@@ -3,10 +3,13 @@ import argparse
 import csv
 import fcntl
 import json
+import math
+import re
 from types import SimpleNamespace
 from unittest.mock import patch
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from itertools import repeat
 import random
 from pathlib import Path
@@ -60,7 +63,7 @@ def verify_inputs(tasks, gold, *, require_asof=True):
     return len(checked), after_asof
 
 
-def cases(dataset):
+def cases(dataset, fresh_set=None):
     if dataset in {"development", "replay"}:
         split = "pilot" if dataset == "development" else "heldout"
         tasks, gold = old.objects()
@@ -69,17 +72,31 @@ def cases(dataset):
         if sc.digest(old.E / "cases.json") != original["cases_sha256"] or sc.digest(old.E / "gold.json") != original["gold_sha256"]:
             raise RuntimeError("original benchmark inputs changed")
         return tasks, {t["id"]: gold[t["id"]] for t in tasks}, split, original
-    tasks = sc.read(PRIVATE / "cases.json")
-    gold_list = sc.read(PRIVATE / "gold.json")
-    m = sc.read(PRIVATE / "manifest.json")
-    if (sc.digest(PRIVATE / "cases.json") != m["cases_sha"]
-            or sc.digest(PRIVATE / "gold.json") != m["gold_sha"]
+    if fresh_set and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}",fresh_set):
+        raise ValueError("use a short lowercase cohort name")
+    private = PRIVATE.with_name(PRIVATE.name+"_"+fresh_set) if fresh_set else PRIVATE
+    tasks = sc.read(private / "cases.json")
+    gold_list = sc.read(private / "gold.json")
+    m = sc.read(private / "manifest.json")
+    if (sc.digest(private / "cases.json") != m["cases_sha"]
+            or sc.digest(private / "gold.json") != m["gold_sha"]
             or len(tasks) != 24 or len({t["id"] for t in tasks}) != 24
+            or len(gold_list)!=24 or len({g["id"] for g in gold_list})!=24
             or {t["id"] for t in tasks} != {g["id"] for g in gold_list}
             or Counter(g["stratum"] for g in gold_list) != Counter(N=8,R=8,U=8)):
         raise RuntimeError("fresh private inputs changed after preregistration")
-    if {x["input"]["need"] for x in tasks} & {t["input"]["need"] for t in old.objects()[0]}:
-        raise RuntimeError("old tasks leaked into fresh evaluation")
+    prior=old.objects()[0]
+    if fresh_set:
+        if fresh_set=="final":
+            raise ValueError("final is reserved for the original sealed cohort")
+        prior=[*prior,*sc.read(PRIVATE/"cases.json")]
+        for manifest in PRIVATE.parent.glob(PRIVATE.name+"_*/manifest.json"):
+            if manifest.parent!=private:
+                prior.extend(sc.read(manifest.parent/"cases.json"))
+    normalize=lambda need:re.sub(r"\s+","",need).casefold()
+    requests={normalize(x["input"]["need"]) for x in tasks}
+    if len(requests)!=24 or requests & {normalize(t["input"]["need"]) for t in prior}:
+        raise RuntimeError("repeated tasks leaked into fresh evaluation")
     return tasks, {g["id"]: g for g in gold_list}, "fresh", m
 
 
@@ -100,13 +117,15 @@ def orders(tasks,gold,split,dataset):
     return jobs
 
 
-def lock(dataset, version):
+def lock(dataset, version, fresh_set=None, *, cumulative_cap=None):
     from finontoli import corpus, planner, retrieval, service
     if not version or not version.replace("_","").replace("-","").isalnum():
         raise ValueError("use a short version identifier")
     if dataset == "fresh" and version != "final":
         raise ValueError("one final designated run for this sealed fresh set")
-    tasks, gold, split, original = cases(dataset)
+    if fresh_set and dataset!="fresh":
+        raise ValueError("a named cohort is only supported with the fresh dataset")
+    tasks, gold, split, original = cases(dataset,fresh_set)
     info = service.status()
     if not info["ready"] or info["index"]["fingerprint"] != original["corpus"] or sc.digest(corpus.ONTOLOGY) != original["ontology_sha256"]:
         raise RuntimeError("source snapshot changed")
@@ -124,7 +143,7 @@ def lock(dataset, version):
     if model and info["model_id"] != model:
         raise RuntimeError("model differs from the original evaluation")
     jobs = orders(tasks, gold, split, dataset)
-    folder = OUT / dataset / version
+    folder = OUT / dataset / (fresh_set or version)
     app = sorted((old.ROOT/"finontoli").glob("*.py"))
     scorer = [Path(__file__), *(old.ROOT/"evaluation"/f for f in ("dynamic_compare.py","run.py","judge.py","scoring.py","unit_sensitivity.py"))]
     if dataset in {"development", "replay"}:
@@ -132,6 +151,9 @@ def lock(dataset, version):
     else:
         inputs = {"cases_sha": original["cases_sha"], "gold_sha": original["gold_sha"]}
     anchors, after_asof = verify_inputs(tasks,gold,require_asof=dataset!="replay")
+    cap=TOTAL_ESTIMATED_CAP if cumulative_cap is None else cumulative_cap
+    if not math.isfinite(cap) or cap<=0:
+        raise ValueError("the cumulative estimate cap must be finite and positive")
     m = {**inputs, "dataset":dataset,"version":version,"n_pairs":len(jobs),
          "n_anchors":sum(len(g["anchors"]) for g in gold.values()),"n_unique_anchors_checked":anchors,
          "n_source_references_after_request_date":after_asof,
@@ -140,8 +162,10 @@ def lock(dataset, version):
          "corpus":info["index"]["fingerprint"],"ontology_sha256":original["ontology_sha256"],
          "index_sha":index,"model":planner.MODEL,"k":retrieval.K,
          "app_sha":{p.name:sc.digest(p) for p in app},"evaluation_sha":{p.name:sc.digest(p) for p in scorer},
-         "call_limits":dc.LIMIT,"cumulative_estimated_usd_cap_across_development_and_fresh":TOTAL_ESTIMATED_CAP,"rate_estimate_usd":{**sc.RATES,"embedding":dc.EMBED_USD_PER_MILLION},
+         "call_limits":dc.LIMIT,"cumulative_estimated_usd_cap_across_development_and_fresh":cap,"rate_estimate_usd":{**sc.RATES,"embedding":dc.EMBED_USD_PER_MILLION},
          "analysis_plan": "primary blinded supported required facts task-macro recall; paired 95% CI for adequately sampled strata; claim support/scope errors and appropriate vs over-abstention; strict prespecified anchor coverage as secondary; no causal or statistical superiority from point differences alone"}
+    if fresh_set:
+        m["fresh_set"]=fresh_set
     file=folder/"lock.json"
     if file.exists():
         if sc.read(file)!=m:
@@ -266,9 +290,10 @@ def paired(rows,left,right):
         if contrast["n_paired"]<10:contrast.update(ci95=None,n_resamples=0)
     return contrasts
 
-def metered_guard(client,usage,stage,journal):
+def metered_guard(client,usage,stage,journal,*,cumulative_cap=None):
     """Shared cross-worker cap over all candidate runs, reserving before dispatch."""
     inner=dc_original_guard(client,usage,stage,journal)
+    cap=TOTAL_ESTIMATED_CAP if cumulative_cap is None else cumulative_cap
     def reserve(kind,kw):
         bound=len(json.dumps(kw,ensure_ascii=False).encode())+2048
         amount=sc.usd(bound,kw.get("max_output_tokens",0)) if kind=="responses" else bound*dc.EMBED_USD_PER_MILLION/1e6
@@ -276,7 +301,7 @@ def metered_guard(client,usage,stage,journal):
         with (OUT/"budget.lock").open("a") as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
             entries=sc.read(ledger) if ledger.exists() else []
-            if sum(e["reserved_usd"] for e in entries)+amount>TOTAL_ESTIMATED_CAP:
+            if sum(e["reserved_usd"] for e in entries)+amount>cap:
                 raise dc.StopRun("aggregate estimated price cap")
             idx=len(entries)
             entries.append({"ordinal":idx,"endpoint":kind,"stage":stage[0],"reserved_usd":amount,"status":"reserved"})
@@ -312,8 +337,8 @@ def metered_guard(client,usage,stage,journal):
 dc_original_guard=dc.guarded
 
 
-def metered_pair(job,folder):
-    with patch.object(dc,"guarded",metered_guard):
+def metered_pair(job,folder,*,cumulative_cap=None):
+    with patch.object(dc,"guarded",partial(metered_guard,cumulative_cap=cumulative_cap)):
         return dc.run_pair(job,folder)
 
 
@@ -322,20 +347,23 @@ def main():
     ap.add_argument("action",choices=("prepare","run","summary"))
     ap.add_argument("--dataset",choices=("development","replay","fresh"),required=True)
     ap.add_argument("--version",required=True)
+    ap.add_argument("--fresh-set",help="a separately sealed cohort under outputs/fresh_holdout_<name>")
+    ap.add_argument("--cumulative-cap",type=float,help="explicitly authorized cumulative estimated API cost in USD")
     ap.add_argument("--workers",type=int,choices=range(1,7),default=3)
     args=ap.parse_args()
-    jobs,folder=lock(args.dataset,args.version)
+    jobs,folder=lock(args.dataset,args.version,args.fresh_set,cumulative_cap=args.cumulative_cap)
     print("locked",args.dataset,len(jobs),"pairs",flush=True)
     if args.action=="prepare":return
     stopped=None
     try:
         if args.action=="run":
             dc.operator_present()
+            execute=partial(metered_pair,cumulative_cap=args.cumulative_cap)
             if args.workers==1:
-                for j in jobs:metered_pair(j,folder)
+                for j in jobs:execute(j,folder)
             else:
                 with ProcessPoolExecutor(max_workers=args.workers) as pool:
-                    list(pool.map(metered_pair,jobs,repeat(folder)))
+                    list(pool.map(execute,jobs,repeat(folder)))
     except dc.StopRun as exc:
         stopped=exc
     finally:

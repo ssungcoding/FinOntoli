@@ -222,6 +222,12 @@ def test_predicted_effect_is_not_a_partial_plan_promotion():
     fact={"kind":"fact","field":"measured_value","evidence_ids":["x"]}
     assert not a.conservative_plan_allowed(req,tr,[fact])
 
+def test_abstention_names_evidence_needed_for_disaggregated_satisfaction():
+    req=dict(REQ,need="은행권 만족도에서 특정 앱 가입 단계의 조사 점수를 계산해줘")
+    kind, check=a.missing_summary(req)
+    assert "서비스 단계" in kind
+    assert all(term in check for term in ("교차 집계표","점수 척도","응답 분모"))
+
 def test_measured_metric_not_umbrella_title_and_cohort_prefilter(tmp_path):
     req=dict(REQ,need="20대 앱 만족도 수치",persona="20대",target_institution="",target_product="")
     good=card("published_indicators","good",title="모바일 앱 만족도 조사")

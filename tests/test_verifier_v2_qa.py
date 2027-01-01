@@ -1,5 +1,7 @@
 """Independent adversarial evidence verifier QA. All inputs are synthetic, no model calls."""
 import copy
+import json
+import sqlite3
 from finontoli import verifier as v, planner
 
 REQ={"mode":"new","as_of":"2026-12-31","persona":"가상 고객","need":"가입 안내"}
@@ -166,6 +168,68 @@ def test_bounded_search_rejudges_and_removes_unsupported_prose(monkeypatch):
     assert "95%" not in out["summary"]
     assert any(x["kind"]=="fact" for x in out["atomic_claims"]), "Do not remove supported facts to inflate safety"
     assert "95%" not in str(out["workflow_trace"]), "Trace event text must not contain raw assertion"
+
+def test_scoped_review_keeps_existing_verdicts_when_search_finds_nothing(monkeypatch):
+    c=card();w=qa_mocks(monkeypatch,c);calls=[]
+    def judge(*args):
+        calls.append(args[0])
+        return fake_adjudicate(*args)
+    monkeypatch.setattr(v,"adjudicate",judge)
+    monkeypatch.setattr(v,"search_claim_gaps",lambda *args:({},1,[]))
+
+    result=w.verify_existing(draft(c,unsafe=True),REQ,config={"scoped_review":True})
+
+    assert len(calls)==1
+    assert result["verification"]["verifier_calls"]==2
+    assert result["verification"]["history"][0]["claims"]==result["verification"]["history"][1]["claims"]
+    assert result["verification"]["final_reverified"]
+    assert result["decision"]=="partial" and len(result["alternatives"])==2
+    assert "95%" not in result["summary"]
+
+def test_scoped_review_only_sends_changed_candidates_and_fails_closed(monkeypatch):
+    c=card();w=qa_mocks(monkeypatch,c);calls=[]
+    extra=card(cid="sem_published_indicators:survey",subject="다른기관",title="고객 만족도 향상")
+    extra["text"]="고객 만족도 향상 조사"
+    def judge(rows,*args):
+        calls.append(rows)
+        if len(calls)==1:return fake_adjudicate(rows,*args)
+        return None,None
+    monkeypatch.setattr(v,"adjudicate",judge)
+    monkeypatch.setattr(v,"search_claim_gaps",lambda *args:({extra["id"]:extra},1,[]))
+
+    result=w.verify_existing(draft(c,unsafe=True),REQ,config={"scoped_review":True})
+
+    assert len(calls)==2
+    assert [r["statement"] for r in calls[1]]==["가상은행 고객 만족도 95% 향상이 입증되었다."]
+    assert result["decision"]=="partial" and len(result["alternatives"])==2
+    assert "95%" not in result["summary"]
+    assert result["verification"]["final_reverified"]
+    assert result["verification"]["semantic_review"]=="unavailable"
+
+def test_claim_gap_search_filters_scope_before_the_lexical_limit(tmp_path,monkeypatch):
+    db=tmp_path/"cards.sqlite"
+    valid=card(cid="sem_product_rate_comparison:valid",title="청년예금")
+    wrong=[card(cid=f"sem_product_rate_comparison:other-{i}",title="다른예금") for i in range(55)]
+    future=dict(valid,id="sem_product_rate_comparison:future",known_by="2027-01-01")
+    with sqlite3.connect(db) as con:
+        con.executescript("CREATE TABLE card(idx INTEGER PRIMARY KEY,payload TEXT); CREATE VIRTUAL TABLE lex USING fts5(words);")
+        for i,item in enumerate([*wrong,future,valid]):
+            con.execute("INSERT INTO card VALUES(?,?)",(i,json.dumps(item,ensure_ascii=False)))
+            con.execute("INSERT INTO lex(rowid,words) VALUES(?,?)",(i+1,"청년예금 기본금리"))
+    monkeypatch.setattr(v.retrieval,"filenames",lambda:(db,None,None))
+    r=row("청년예금 12개월 기본금리 3.5%",subject="청년예금",period="2026년 12월",field="base_rate_pct")
+    r["hard"]=False
+
+    added,searches,events=v.search_claim_gaps([r],REQ,{},None)
+
+    assert searches==1
+    assert list(added)==events[0]["source_ids"]==[valid["id"]]
+
+def test_period_normalization_preserves_precision_and_month_12():
+    assert v.period_key("2026-12")==v.period_key("2026년 12월")=="2026-12"
+    assert v.period_key("2026-12-01")==v.period_key("2026년 12월 1일")=="2026-12-01"
+    assert v.period_key("2026년")=="2026"
+    assert v.period_key("2026년 1월 2일")!="2026-12"
 
 def test_abstaining_input_does_not_leak_unsafe_prose_or_call_model(monkeypatch):
     c=card();w=qa_mocks(monkeypatch,c)
