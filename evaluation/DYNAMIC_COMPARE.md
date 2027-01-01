@@ -78,3 +78,15 @@ Archived dynamic outputs had 21 second adjudications with no new source in 30 ta
 The first six-question development check of this revision produced nine scored outputs and four complete pairs before the live lease expired. Both arms recovered all four preregistered facts in the complete pairs. Complete abstention on answerable questions was 2/3 in static and 1/3 in dynamic. The one paired unanswerable question received adequate abstention in static and lacked a sufficiently specific verification action in dynamic. Follow-up instructions now identify the source table, scale and denominator for narrow survey questions. This small development check does not establish end-to-end quality.
 
 A new cohort can be sealed separately under `outputs/fresh_holdout_<name>/` with `cases.json`, `gold.json` and `manifest.json`. Pass `--fresh-set <name> --version final`. The runner retains the original locked cohort and rejects duplicate normalized requests against prior benchmarks. Use `--cumulative-cap` only when the operator authorizes a different cumulative estimated budget. The fixed corpus, models, three arms, paired audit and call ceilings remain in force.
+
+### Independent retrieval comparison
+
+The new cohort used 24 source-disjoint questions and 48 preregistered source fields. The same live query embedding and initial ranked cards were shared by all conditions for each question. This experiment ended before answer generation and scoring.
+
+| Initial search | Preregistered references in the planner input | Question-macro recall | Extra cards |
+| --- | ---: | ---: | ---: |
+| Release static | 41/48 | 81.25% | 0 |
+| Static-ranked expansion, same cap | 41/48 | 81.25% | 63 |
+| Graph-guided expansion | 43/48 | 83.33% | 8 |
+
+Graph-guided search increased task-macro recall by 2.08 percentage points against both controls (95% paired CI 0.00 to 6.25). Both extra references came from new-design cases. The graph made seven focused local queries across 24 requests and preserved every initial card. The comparison used 24 embeddings at an estimated $0.000059 and no response-model calls. Final-answer quality remains open for this cohort.
