@@ -268,7 +268,8 @@ def test_proposal_claims_missing_requested_fields_are_partial_not_complete():
     state={"req":REQ,"config":{"working_graph":"dynamic"}}
     s=workflow.adaptive_repair(p,state,[])
     assert p["decision"]=="partial" and s[-1][0]=="limitations"
-    assert {(x["section"],x["statement"]) for x in verifier.segments(p) if x["section"]=="limitations" and x["statement"]==p["limitations"][-1]} == {s[-1]}
+    assert {workflow.segment_key(x) for x in verifier.segments(p)
+            if x["section"]=="limitations" and x["statement"]==p["limitations"][-1]} == {s[-1]}
 
 def test_month_period_pair_is_not_day_or_range_endpoint():
     n=a.Need("survey",year="2026",month="3")

@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape, quoteattr
 
-from .ui import AUDIT_STATUS, label, safe_url, seq
+from .ui import AUDIT_STATUS, label, option_details, safe_url, seq
 
 # Explicit local font overrides support other OSes without bundling a proprietary font.
 FONT = "FinOntoliKorean"
@@ -107,6 +107,8 @@ def build_pdf(req, result):
     if result.get("abstention_reason"):story.append(p("보류 사유: "+public_text(result["abstention_reason"]),"note"))
     section(story,"01  |  기획 배경","problem")
     section(story,"02  |  제안 기능","proposed_functionality")
+    section(story,"유지할 조건","preserve_conditions")
+    section(story,"변경할 내용","implementation_changes")
     section(story,"03  |  서비스 선정 이유","selection_reason")
     rationale=public_text(data.get("selection_reason"))
     selected_refs=[f"[{nums[i]:02d}]" for i in refs if cards[i].get("measured_subject") and cards[i]["measured_subject"] in rationale]
@@ -118,7 +120,9 @@ def build_pdf(req, result):
         for a in alts:
             if not isinstance(a,dict):continue
             title=("선정안" if a.get("selected") else "비교안")+"  |  "+public_text(a.get("title"))
-            story.extend((p(title,"sub"),p(a.get("tradeoff"),"small")))
+            story.append(p(title,"sub"))
+            for name,values in option_details(a):
+                story.extend(p(name+" · "+public_text(value),"small") for value in values)
     section(story,"관측자료의 범위와 한계","trend_limit")
 
     story += [PageBreak(),p("FINANCIAL SERVICE PROPOSAL  /  02","eyebrow"),p("실행 및 성과 검증 계획","title")]

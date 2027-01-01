@@ -11,6 +11,8 @@ from pypdf import PdfReader
 
 import app
 from finontoli.pdf_export import build_pdf
+from finontoli.ui import discovery_document, markdown_memo
+from finontoli.workflow import make_document
 
 def sample():
     id="fixture-CARD"
@@ -33,6 +35,25 @@ def test_pdf_preserves_claim_and_protects_private_text():
     assert not any(s in text for s in ("drive.google.com/private","/Users/private/test","sk-synthetic123456789"))
     urls=[a.get_object()["/A"]["/URI"] for p in pdf.pages for a in p.get("/Annots",[]) if a.get_object().get("/A") and a.get_object()["/A"].get("/URI")]
     assert urls==["https://www.fsc.go.kr/"]
+
+def test_discovery_exports_retained_changes_without_a_description():
+    req={"mode":"discovery","as_of":"2026-12-31"}
+    result={"alternatives":[
+                {"id":"A","title":"가입조건 안내","description":"","tradeoff":"",
+                 "preserve":["공시 용어 유지"],"change":["조건별 화면 추가"]},
+                {"id":"B","title":"원문 링크","description":"참고 문서 연결","change":["표시 순서 개선"]}],
+            "selected":"A","evidence_cards":[],"atomic_claims":[],"decision":"partial",
+            "summary":"조건부 비교","experiment":{},"as_of":req["as_of"]}
+    op={"hypothetical_persona":"신규 고객","topic":"가입 조건","trend_limit":"합성 자료",
+        "method":"합성","source_count":0,"considered_topics":[]}
+    verification={"bank":{"bank":"업권 공통","supported":False,"ids":[],"rationale":"합성 자료"}}
+    result["planning_document"]=make_document(result,op,verification)
+    pdf=PdfReader(BytesIO(build_pdf(req,result)))
+    for rendered in (discovery_document(result,{}),markdown_memo(req,result),
+                     "\n".join(p.extract_text() for p in pdf.pages)):
+        assert "공시 용어 유지" in rendered
+        assert "조건별 화면 추가" in rendered
+        assert "표시 순서 개선" in rendered
 
 def test_pdf_actual_http_export_without_provider():
     with TemporaryDirectory() as t, patch.object(app,"ROOT",Path(t)):

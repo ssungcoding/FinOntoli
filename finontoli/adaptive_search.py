@@ -410,14 +410,19 @@ def planning_goal(req):
 def determination(req):
     return bool(re.search(r"확정|보장|예측|계산해|산출해|반드시\s*승인",req["need"]))
 
+def requirement_coverage(req,trace,facts):
+    """Mark each requested field group using independently certified facts."""
+    return {
+        name: [
+            any(f.get("kind")=="fact" and f.get("field") in fields
+                and set(f.get("evidence_ids",[])).intersection(ids) for f in facts)
+            for fields,_ in field_requirements(req,name.split(":")[0])
+        ]
+        for name,ids in trace.get("direct_by_need",{}).items()
+    }
+
 def uncovered_requirements(req,trace,facts):
-    direct=trace.get("direct_by_need",{})
-    # Multiple explicitly requested dimensions must each be present in the
-    # independently certified original facts; a relevant card alone is not enough.
-    return [name for name,ids in direct.items() if not all(
-        any(f.get("kind")=="fact" and f.get("field") in fields and set(f.get("evidence_ids",[])).intersection(ids)
-            for f in facts)
-        for fields, _ in field_requirements(req, name.split(":")[0]))]
+    return [name for name,covered in requirement_coverage(req,trace,facts).items() if not all(covered)]
 
 def conservative_plan_allowed(req,trace,facts):
     """A safe partial requires source coverage, not merely a nonempty fact list."""

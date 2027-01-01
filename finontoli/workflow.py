@@ -197,8 +197,10 @@ def make_document(p,op,verification):
         ids=c["evidence_ids"];facts.append({"claim":c["text"],"evidence_ids":ids,"source_links":[refs[i]["source_url"] for i in ids if i in refs],"scope_limit":c.get("scope_limit","")})
     evidence_ids=list(dict.fromkeys(i for f in facts for i in f["evidence_ids"]))
     return {"service_name":selected.get("title","추가 근거 확보 후 기획 보류"),"target_customer":op["hypothetical_persona"]+" (가상)","recommended_bank":bank["bank"],"bank_supported":bank["supported"],"bank_evidence_ids":bank["ids"],"bank_rationale":bank["rationale"],
-            "problem":p["summary"],"trend_hypothesis":op["topic"]+" 관련 고객·서비스 신호에서 우선 검토할 기획 가설 (시장 증가 추세·실시간 예측 아님)","trend_limit":op["trend_limit"],"proposed_functionality":selected.get("description",""),"evidence_support":facts,
-            "alternatives":[{"title":a["title"],"tradeoff":a.get("tradeoff",""),"selected":a["id"]==p["selected"]} for a in p["alternatives"]],"selection_reason":p.get("selection_reason",""),
+            "problem":p["summary"],"trend_hypothesis":op["topic"]+" 관련 고객·서비스 신호에서 우선 검토할 기획 가설 (시장 증가 추세·실시간 예측 아님)","trend_limit":op["trend_limit"],"proposed_functionality":selected.get("description",""),
+            "preserve_conditions":selected.get("preserve",[]),"implementation_changes":selected.get("change",[]),"evidence_support":facts,
+            "alternatives":[{k:a[k] for k in ("title","description","tradeoff","preserve","change") if a.get(k)} |
+                            {"selected":a["id"]==p["selected"]} for a in p["alternatives"]],"selection_reason":p.get("selection_reason",""),
             "feasibility":"공개 데이터로 프로토타입 검증 가능 여부를 먼저 확인하고, 은행 내부 데이터·인증·운영 연동은 별도 접근권한과 검토 필요.",
             "regulatory_review":"해당 기능의 최신 상품 약관, 개인정보 처리, 설명·광고 및 금융소비자보호 요건은 준법 담당자가 실제 적용 시 별도 판단합니다. 자동 법률 적합성 판정은 하지 않습니다.",
             "risks":["조사 모집단과 실제 서비스 고객군의 불일치","공시/관측 시점이 현재 운영 상태와 다를 가능성","제안 효과와 실측 효과의 차이"],
@@ -260,8 +262,8 @@ class V2State(PlanningState,total=False):
     review:dict|None
     original_decision:str
     pre_repair_ledger:list
-    certified_sections:list
-    static_sections:list
+    certified_segments:list
+    template_segments:list
     repaired:bool
     verification_failed:bool
     no_model_abstain:bool
@@ -397,13 +399,47 @@ def clear_proposal(p,req,arm):
     safe=no_evidence(req,arm)
     for key in ("summary","alternatives","selected","selection_reason","experiment","limitations","abstention_reason","decision"):p[key]=copy.deepcopy(safe[key])
     return p
+def segment_key(segment):
+    section=segment["section"]
+    field=segment["field_path"].split(":",1)[0]
+    return section,"limitations" if section=="limitations" else field,segment["statement"]
+
+def template_keys(result,*sections):
+    return [segment_key(s) for s in v2.segments(result)
+            if not s["structured"] and (not sections or s["section"] in sections)]
+
 def certified_field(state,section,field,value):
     """Only complete verified proposal/hypothesis fields can survive into a partial design."""
-    segs=[s for s in state["segments"] if s["section"]==section and s["field_path"].split(":")[0]==field]
+    segs=[s for s in state["segments"] if s["section"]==section and
+          (s["field_path"]==field or s["field_path"].split(":",1)[0]==field)]
     if not segs:return None
     ids={s["segment_id"] for s in segs};rows=[r for r in state["ledger"] if r["segment_id"] in ids]
     if {r["segment_id"] for r in rows}!=ids or any(v2.requires_repair(r) or r["kind"] not in {"proposal","hypothesis"} for r in rows):return None
     return copy.deepcopy(value)
+
+def repair_alternatives(p,state,sections):
+    """Retain validated design fields without moving them to a different role."""
+    retained=[];templates=[]
+    for pos,alternative in enumerate(p["alternatives"],1):
+        section="alternative:"+str(alternative["id"])
+        if section not in sections:
+            retained.append(alternative)
+            continue
+        repaired={"id":alternative["id"]}
+        for field in ("title","description","tradeoff"):
+            repaired[field]=certified_field(state,section,field,alternative.get(field)) or ""
+        for field in ("preserve","change"):
+            repaired[field]=[
+                item for i,item in enumerate(alternative.get(field,[]))
+                if certified_field(state,section,f"{field}:{i}",item)
+            ]
+        if not (repaired["description"] or repaired["change"]):
+            continue
+        if not repaired["title"]:
+            repaired["title"]=f"검증용 시안 {pos}"
+            templates.append((section,"title",repaired["title"]))
+        retained.append(repaired)
+    return retained,templates
 
 def adaptive_repair(p,state,static):
     """Never promote an invalid draft claim. A controlled partial is a next-step design."""
@@ -420,7 +456,7 @@ def adaptive_repair(p,state,static):
         else:
             p["decision"]="partial"
             note="질문에 명시된 일부 관측 항목은 직접 원문을 추가 확인한 후 판단합니다."
-            p["limitations"]=[*p.get("limitations",[]),note];return [*static,("limitations",note)]
+            p["limitations"]=[*p.get("limitations",[]),note];return [*static,("limitations","limitations",note)]
     if (state.get("adjudication_ok") and state.get("extract_ok") and not state.get("no_model_abstain")
         and not has_working_conflict(p) and adaptive.conservative_plan_allowed(req,trace,facts)):
         # The validated facts stay separate. These phrases are proposals for
@@ -438,7 +474,7 @@ def adaptive_repair(p,state,static):
         kind,check=adaptive.missing_summary(req)
         p["abstention_reason"]="현재 확정할 수 없는 항목: "+kind+". 원자료가 해당 요청 전체를 직접 뒷받침하는지 확인되지 않았습니다."
         p["experiment"]={"hypothesis":"요청과 동일한 관측 범위의 직접 자료를 확인할 수 있는지 조사합니다.","method":check+" 확보 후 기존 자료와 대상·시점·단위·지표를 대조합니다.","kpi":"요청 항목 중 직접 원문으로 확인된 항목 수","success_criterion":"요청한 각 항목의 대상·기간·값·단위·출처가 모두 일치할 때만 후속 판단"}
-    templates=[(s["section"],s["statement"]) for s in v2.segments(p) if (s["structured"] or {}).get("kind")!="fact"]
+    templates=template_keys(p)
     if p["decision"]=="partial":
         # Keep copied fields in their original sections so the final verifier
         # can recheck their certificates and original proofs.
@@ -473,26 +509,35 @@ def repair_v2(state):
         p["atomic_claims"]=[c for c in original if c.get("kind")=="fact" and c.get("id") in good_exact]
         clear_proposal(p,req,state["arm"])
         if cross_conflict:p["summary"]="동일 관측 범위의 출처 값이 상충하여 단일 값이나 서비스 결론을 보류합니다."
-        static=[(s["section"],s["statement"]) for s in v2.segments(p) if not (s["structured"] or {}).get("kind")=="fact"]
+        static=template_keys(p)
     else:
         p["atomic_claims"]=[c for c in original if (c.get("kind")=="fact" and c.get("id") in good_exact) or (c.get("kind")=="hypothesis" and "hypothesis:"+str(c.get("id")) not in sections) or (c.get("kind")=="missing" and "unknown:"+str(c.get("id")) not in sections)]
         if "summary" in sections:
             p["summary"]="자료에 의해 확인된 사실과 별도로 검증할 기획 제안을 제시합니다."
-            static.append(("summary",p["summary"]))
-        p["alternatives"]=[a for a in p.get("alternatives",[]) if "alternative:"+str(a.get("id")) not in sections]
+            static.extend(template_keys(p,"summary"))
+        graph_req=discovery.planner_request(dict(req,mode="new"),state["opportunity"]) if state.get("opportunity") else req
+        graph_trace=p.get("trace",{}).get("working_graph") or {}
+        coverage=adaptive.requirement_coverage(graph_req,graph_trace,p["atomic_claims"])
+        if (state["config"].get("working_graph") in {"dynamic","dynamic_v2_no_search"}
+                and adaptive.planning_goal(graph_req) and not adaptive.determination(graph_req)
+                and any(any(flags) for flags in coverage.values())):
+            p["alternatives"],safe_templates=repair_alternatives(p,dict(state,ledger=rows),sections)
+            static.extend(safe_templates)
+        else:
+            p["alternatives"]=[a for a in p.get("alternatives",[]) if "alternative:"+str(a.get("id")) not in sections]
         if p.get("selected") not in {a.get("id") for a in p["alternatives"]}:
             p["selected"]=p["alternatives"][0]["id"] if p["alternatives"] else "";sections.add("selection_reason")
         if "selection_reason" in sections:
             p["selection_reason"]="검증된 제안 중 후속 실험으로 적합성을 판단할 후보입니다."
-            static.append(("selection_reason",p["selection_reason"]))
+            static.extend(template_keys(p,"selection_reason"))
         if "experiment" in sections:
             p["experiment"]=no_evidence(req,state["arm"])["experiment"]
-            static.extend(("experiment",x) for x in p["experiment"].values())
+            static.extend(template_keys(p,"experiment"))
         if "limitations" in sections:p["limitations"]=[]
         if "abstention_reason" in sections:p["abstention_reason"]=""
         if not p.get("alternatives") or not good_exact:
             clear_proposal(p,req,state["arm"]);p["atomic_claims"]=[c for c in p["atomic_claims"] if c.get("kind")=="fact"]
-            static=[(s["section"],s["statement"]) for s in v2.segments(p) if not (s["structured"] or {}).get("kind")=="fact"]
+            static=template_keys(p)
         elif bad:
             p["decision"]="partial"
     static=adaptive_repair(p,dict(state,ledger=rows),static)
@@ -502,20 +547,22 @@ def repair_v2(state):
     p["trace"]["retrieved_ids"]=list(eligible_source);p["trace"]["verification_retrieval"]=state.get("retrieval_events",[])
     graph=v2_graph()
     p["trace"]["graph_paths"]=[dict(path,card_id=c["id"]) for c in eligible_source.values() for path in retrieval.paths_for(c,graph,set())] if graph and all(c.get("key") and "rdf_class" in c for c in eligible_source.values()) else []
-    accepted={(r["section"],s["statement"]) for s in state["segments"] for r in rows if r["segment_id"]==s["segment_id"] and not any(v2.requires_repair(q) for q in rows if q["segment_id"]==s["segment_id"])}
+    reviewed_ids={r["segment_id"] for r in rows}
+    failed_ids={r["segment_id"] for r in rows if v2.requires_repair(r)}
+    accepted={segment_key(s) for s in state["segments"] if s["segment_id"] in reviewed_ids-failed_ids}
     # The final text can contain only certified unchanged full segments or controlled templates.
     changed=bool(bad or unavailable or no_model or cross_conflict)
     return event(state,"repair_or_abstain","abstained" if p["decision"]=="abstain" else "repaired" if changed else "unchanged",
                  f"미지지 주장 {len(bad)}개 · 검증된 사실 {len(good_exact)}개 · 위험 문구 삭제/보류",
-                 result=p,ledger=rows,pre_repair_ledger=rows,certified_sections=list(accepted),static_sections=static,repaired=changed)
+                 result=p,ledger=rows,pre_repair_ledger=rows,certified_segments=list(accepted),template_segments=static,repaired=changed)
 def final_gate(state):
     p=copy.deepcopy(state["result"]);req=state["req"];source=state["source"];rows=state["ledger"]
     final_seg=v2.segments(p);rebound=v2.bind_claims(v2.structured_ledger(p),source,req,v2_graph())
     bad_facts=[r for r in rebound if r["status"]!="supported" or r["hard"]]
-    certified={tuple(x) for x in state.get("certified_sections",[])}|{tuple(x) for x in state.get("static_sections",[])}
-    unverified=[s for s in final_seg if not (s["structured"] or {}).get("kind")=="fact" and (s["section"],s["statement"]) not in certified]
-    retained_check={(s["section"],s["statement"]) for s in final_seg}
-    used_segments={s["segment_id"] for s in state["segments"] if (s["section"],s["statement"]) in retained_check}
+    certified={tuple(x) for x in state.get("certified_segments",[])}|{tuple(x) for x in state.get("template_segments",[])}
+    unverified=[s for s in final_seg if not (s["structured"] or {}).get("kind")=="fact" and segment_key(s) not in certified]
+    retained_check={segment_key(s) for s in final_seg}
+    used_segments={s["segment_id"] for s in state["segments"] if segment_key(s) in retained_check}
     for r in rows:
         if r["segment_id"] in used_segments and not r.get("original") and r["status"]=="supported":
             if not r.get("proofs") or not all(v2.proof_valid(r,e,source,req) for e in r["proofs"]):unverified.append(r)
@@ -539,9 +586,9 @@ def final_gate(state):
     if integrity_fail:issues.append({"section":"final_output","reason":"최종 재검증 실패로 안전한 사실/보류만 반환","reason_codes":["final_integrity_failed"]})
     # Store only a public ledger; no full model messages, source excerpts, or private reasoning.
     entries=[]
-    retained={(s["section"],s["statement"]) for s in final_seg}
+    retained={segment_key(s) for s in final_seg}
     for r in rows:
-        entries.append({k:r.get(k) for k in ("claim_id","segment_id","section","kind","statement","status","reason_codes","evidence_ids","subject","scope","period","metric","field","value","unit","graph_status","source_claim_id")} | {"retained":not v2.requires_repair(r) and any(s["segment_id"]==r["segment_id"] and (s["section"],s["statement"]) in retained for s in state["segments"])})
+        entries.append({k:r.get(k) for k in ("claim_id","segment_id","section","kind","statement","status","reason_codes","evidence_ids","subject","scope","period","metric","field","value","unit","graph_status","source_claim_id")} | {"retained":not v2.requires_repair(r) and any(s["segment_id"]==r["segment_id"] and segment_key(s) in retained for s in state["segments"])})
     status="unavailable" if state.get("verification_failed") else "abstained" if p["decision"]=="abstain" else "partial" if issues or state.get("repaired") else "passed"
     verification={"version":v2.VERSION,"status":status,"source_checks":"passed" if not bad_facts else "issues_found",
                   "semantic_review":"not_run" if state.get("no_model_abstain") else "unavailable" if state.get("verification_failed") else "completed",

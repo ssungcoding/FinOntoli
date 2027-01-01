@@ -250,6 +250,41 @@ def test_final_gate_rejects_new_uncertified_sentence(monkeypatch):
     assert out["decision"]=="abstain" and "95%" not in out["summary"]
     assert any("final_integrity_failed" in x.get("reason_codes",[]) for x in out["verification"]["issues"])
 
+def test_final_gate_rejects_transfer_between_design_fields(monkeypatch):
+    c=card();w=qa_mocks(monkeypatch,c);original=w.repair_v2
+    def relocate(state):
+        result=original(state)
+        alternative=result["result"]["alternatives"][0]
+        alternative["description"]=alternative["title"]
+        return result
+    monkeypatch.setattr(w,"repair_v2",relocate)
+    out=w.verify_existing(draft(c),REQ,config={"max_iterations":0})
+    assert out["decision"]=="abstain"
+    assert any("final_integrity_failed" in x.get("reason_codes",[]) for x in out["verification"]["issues"])
+
+def test_partial_design_keeps_verified_fields_with_one_uncovered_rate(monkeypatch):
+    c=card();w=qa_mocks(monkeypatch,c);original=w.repair_v2
+    proposal=draft(c)
+    proposal["trace"]["working_graph"]={"mode":"dynamic","conflict_ids":[],
+                                       "direct_by_need":{"rate:12":[c["id"]]}}
+    unsafe="만족도가 95% 향상되었다."
+    proposal["alternatives"][0]["tradeoff"]=unsafe
+    proposal["alternatives"][0]["change"]=[unsafe,"두 금리의 안내 항목을 분리한다."]
+    proposal["alternatives"][1]["tradeoff"]=unsafe
+    request=dict(REQ,need="12개월 기본금리와 최고금리를 비교하는 화면을 기획해줘.")
+    def use_graph_repair(state):
+        return original(dict(state,config=dict(state["config"],working_graph="dynamic")))
+    monkeypatch.setattr(w,"repair_v2",use_graph_repair)
+
+    out=w.verify_existing(proposal,request,config={"max_iterations":0})
+
+    assert out["decision"]=="partial" and [a["id"] for a in out["alternatives"]]==["A","B"]
+    assert out["alternatives"][0]["change"]==["두 금리의 안내 항목을 분리한다."]
+    assert all("95%" not in str(a) for a in out["alternatives"])
+    assert out["alternatives"][1]["description"]==proposal["alternatives"][1]["description"]
+    assert out["verification"]["final_reverified"]
+    assert not any("final_integrity_failed" in x.get("reason_codes",[]) for x in out["verification"]["issues"])
+
 def test_actual_stategraph_has_bounded_retrieval_and_reverification_edges():
     from finontoli import workflow as w
     graph=w.build_workflow(verify_only=True).get_graph()

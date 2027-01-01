@@ -90,3 +90,9 @@ The new cohort used 24 source-disjoint questions and 48 preregistered source fie
 | Graph-guided expansion | 43/48 | 83.33% | 8 |
 
 Graph-guided search increased task-macro recall by 2.08 percentage points against both controls (95% paired CI 0.00 to 6.25). Both extra references came from new-design cases. The graph made seven focused local queries across 24 requests and preserved every initial card. The comparison used 24 embeddings at an estimated $0.000059 and no response-model calls. Final-answer quality remains open for this cohort.
+
+### Field-level proposal repair
+
+In the earlier dynamic replay, 10 of the 11 complete abstentions on answerable questions had failures in every alternative. The abstained alternatives also contained 142 verified proposal or hypothesis atoms that were discarded. Field-level repair preserves verified descriptions and individual change items when at least one requested fact is directly supported. A sentence retains its original role in the verification record and in the rendered proposal.
+
+The live six-case development comparison applied section-level and field-level repair to the same generated drafts, source set and verification decisions. Both produced the same decisions, six alternatives, five of six required facts, and zero fully complete plans. A paired regression fixture with a verified change item beside an unsupported factual assertion retained the change and excluded the assertion. Another fixture confirmed that transferring a verified title into a description fails final verification. The live development comparison cost an estimated $0.04002.

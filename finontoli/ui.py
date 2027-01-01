@@ -303,6 +303,15 @@ def workflow_panel(data, card_ids=None):
 
 
 
+def option_details(option):
+    """The same verified field labels are used across report formats."""
+    for field,name in (("description","제안 기능"),("tradeoff","고려할 점"),
+                       ("preserve","유지할 조건"),("change","변경할 내용")):
+        value=option.get(field)
+        if value:
+            yield name,value if isinstance(value,list) else [value]
+
+
 def discovery_document(data, card_ids):
     d=data.get("planning_document")
     if not isinstance(d,dict) or not d:
@@ -315,7 +324,11 @@ def discovery_document(data, card_ids):
             rows=["<li>"+e(f.get("claim"))+" "+links(f.get("evidence_ids"))+"</li>" for f in seq(obj) if isinstance(f,dict)]
             return '<ul>'+"".join(rows)+'</ul>' if rows else '<p>검증된 사실 없음</p>'
         if k=="alternatives":
-            return bullets([("선택안: " if a.get("selected") else "비교안: ")+str(a.get("title",""))+" · "+str(a.get("tradeoff","")) for a in seq(obj) if isinstance(a,dict)])
+            return "".join(
+                '<div class="doc-part"><h4>'+("선택안 · " if a.get("selected") else "비교안 · ")+e(a.get("title"))+'</h4>'
+                +''.join('<b>'+e(name)+'</b>'+bullets(values) for name,values in option_details(a))+'</div>'
+                for a in seq(obj) if isinstance(a,dict)
+            )
         if k=="experiment" and isinstance(obj,dict):
             return "<dl>"+"".join(f"<dt>{n}</dt><dd>{e(label(obj.get(a)))}</dd>" for a,n in [("hypothesis","가설"),("method","방법"),("kpi","측정 지표"),("success_criterion","판정 기준")])+"</dl>"
         if k=="recommended_bank" and not d.get("bank_supported"):
@@ -323,8 +336,9 @@ def discovery_document(data, card_ids):
         if isinstance(obj,list):return bullets(obj,"확인된 항목 없음")
         if isinstance(obj,dict):return '<dl>'+''.join(f'<dt>{e(key)}</dt><dd>{e(label(val))}</dd>' for key,val in obj.items())+'</dl>'
         return '<p>'+e(label(obj))+'</p>'
-    fields=[("target_customer","대상 고객"),("problem","해결할 문제"),("trend_hypothesis","트렌드 가설"),("trend_limit","관측 한계"),("proposed_functionality","서비스 기능"),("selection_reason","선정 이유"),("evidence_support","제안의 근거"),("alternatives","검토한 대안"),("feasibility","실행 가능성"),("regulatory_review","규제 검토 질문"),("risks","위험과 대응"),("experiment","성과지표와 검증 계획"),("unknowns","아직 확인할 수 없는 점")]
-    body=''.join(f'<div class="doc-part"><h3>{name}</h3>{part(k)}</div>' for k,name in fields)
+    fields=[("target_customer","대상 고객"),("problem","해결할 문제"),("trend_hypothesis","트렌드 가설"),("trend_limit","관측 한계"),("proposed_functionality","서비스 기능"),("preserve_conditions","유지할 조건"),("implementation_changes","변경할 내용"),("selection_reason","선정 이유"),("evidence_support","제안의 근거"),("alternatives","검토한 대안"),("feasibility","실행 가능성"),("regulatory_review","규제 검토 질문"),("risks","위험과 대응"),("experiment","성과지표와 검증 계획"),("unknowns","아직 확인할 수 없는 점")]
+    optional={"proposed_functionality","preserve_conditions","implementation_changes","alternatives"}
+    body=''.join(f'<div class="doc-part"><h3>{name}</h3>{part(k)}</div>' for k,name in fields if k not in optional or d.get(k))
     refs=' '.join(f'<a class="cite" href="#e-{card_ids[str(k)]}">{e(k)}</a>' for k in seq(d.get("evidence_ids")) if str(k) in card_ids)
     caution=('<p class="warn">'+e(label(data.get("abstention_reason") or "검증된 범위 밖의 결론을 보류했습니다."))+'</p>') if data.get("decision")=="abstain" else ""
     return f'<section id="ideas" class="panel report"><div class="cap">01 / DISCOVERY MEMO</div><h2>{e(label(d.get("service_name")))}</h2>{caution}<div class="alternative"><div class="cap">APPLICABILITY</div><h3>은행 특정 여부와 적용 범위</h3>{part("recommended_bank")}{part("bank_rationale")}{links(d.get("bank_evidence_ids"))}<small>은행을 지정하는 근거와 실제 출시·효과는 별개입니다.</small></div>{body}<div class="tags">{refs}</div></section>'
@@ -344,13 +358,21 @@ def markdown_memo(req,data):
     if not isinstance(doc,dict) or not doc:return ""
     evidence={str(c["id"]):c for c in seq(data.get("evidence_cards")) if isinstance(c,dict) and c.get("id")}
     out=["# "+md_text(doc.get("service_name")),"","기준일: "+md_text(req.get("as_of"))+" · 공개자료 기반 기획 가설",""]
-    sections=[("대상 고객","target_customer"),("해결할 문제","problem"),("트렌드 가설","trend_hypothesis"),("해석 한계","trend_limit"),("적용 범위","recommended_bank"),("선정 근거","bank_rationale"),("제안 서비스","proposed_functionality"),("서비스 선택 이유","selection_reason"),("실행 가능성","feasibility"),("규제 검토 질문","regulatory_review"),("위험과 대응","risks"),("실험 설계와 KPI","experiment"),("미확인 사항","unknowns")]
+    sections=[("대상 고객","target_customer"),("해결할 문제","problem"),("트렌드 가설","trend_hypothesis"),("해석 한계","trend_limit"),("적용 범위","recommended_bank"),("선정 근거","bank_rationale"),("제안 서비스","proposed_functionality"),("유지할 조건","preserve_conditions"),("변경할 내용","implementation_changes"),("서비스 선택 이유","selection_reason"),("실행 가능성","feasibility"),("규제 검토 질문","regulatory_review"),("위험과 대응","risks"),("실험 설계와 KPI","experiment"),("미확인 사항","unknowns")]
     names={"hypothesis":"가설","method":"방법","kpi":"측정 지표","success_criterion":"판정 기준"}
     for name,key in sections:
         obj=doc.get(key)
-        if obj is None or obj=="":continue
+        if not obj:continue
         vals=([f"- {names.get(k,k)}: {md_text(v)}" for k,v in obj.items() if k in names] if isinstance(obj,dict) else ["- "+md_text(v) for v in obj] if isinstance(obj,list) else [md_text(obj)])
         out.extend(["## "+name,*vals,""])
+    alternatives=[a for a in seq(doc.get("alternatives")) if isinstance(a,dict)]
+    if alternatives:
+        out.extend(["## 검토한 대안",""])
+        for option in alternatives:
+            out.append("### "+md_text(option.get("title")))
+            for name,values in option_details(option):
+                out.extend("- "+name+" · "+md_text(value) for value in values)
+        out.append("")
     out.extend(["## 근거",""])
     for c in seq(data.get("atomic_claims")):
         if not isinstance(c,dict) or c.get("kind")!="fact":continue
