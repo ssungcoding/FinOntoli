@@ -1,5 +1,5 @@
 """Actual LangGraph orchestration with independent source and semantic verification.
-Evaluation deliberately continues to use finontoli.service.plan, not this module.
+The historical benchmark uses service.plan; paired working-graph evaluations use run_workflow.
 """
 import copy
 import json
@@ -50,7 +50,16 @@ def plan_node(state):
         if not op:return event(state,"plan_service","abstain","공개자료 부족으로 유료 모델 호출 없음",result=no_evidence(req,state["arm"]))
         prepared=discovery.planner_request(dict(req,mode="new"),op)
     else:prepared=req
-    result=service.plan(prepared,state["arm"],config={"trace_metrics":False})
+    injected=state.get("working_seed")
+    if injected is None:
+        result=service.plan(prepared,state["arm"],config={"trace_metrics":False})
+    else:
+        gate=None;trace=copy.deepcopy(state["working_trace"])
+        if state["config"]["working_graph"]=="dynamic":
+            gate=lambda pool: wg.review_gate(prepared,pool,v2_graph(),read_cards,trace)
+        result=service.plan(prepared,state["arm"],config={"trace_metrics":False},retrieved=injected,review_gate=gate)
+        result["trace"]["working_graph"]=trace
+        result["telemetry"]["working_graph"]=dict(state["working_metrics"],conflicts=len(trace["conflict_ids"]))
     if op:result=discovery.add_signals(result,op,req)
     return event(state,"plan_service","ok","동일 근거 검색 기반 기획 및 제한된 R1 검토",result=result)
 def verify_claims(result,source,req):
@@ -193,6 +202,8 @@ def make_document(p,op,verification):
 def finalize_node(state):
     p=copy.deepcopy(state["result"]);verification=state["verification"];op=state.get("opportunity")
     p["verification"]=verification
+    if "working_graph" in state.get("config",{}):
+        p["telemetry"].setdefault("working_graph",{"mode":state["config"]["working_graph"],"focused_queries":0,"new_selected":0})
     if state["req"]["mode"]=="discovery":
         p["mode"]="discovery"
         p["planning_document"]=make_document(p,op,verification) if op else None
@@ -224,11 +235,14 @@ def run_workflow(request,arm="O-R1",*,config=None):
 
 # V2 service graph. The original v1 helpers remain available for the separately fixed
 # audit comparisons; the production entry points below use the deeper verifier.
-from . import verifier as v2
+from . import verifier as v2, working_graph as wg
 build_workflow_v1=build_workflow
 run_workflow_v1=run_workflow
 
 class V2State(PlanningState,total=False):
+    working_seed:tuple
+    working_trace:dict
+    working_metrics:dict
     segments:list
     ledger:list
     source:dict
@@ -251,8 +265,18 @@ class V2State(PlanningState,total=False):
 def v2_graph():
     return retrieval.graph_data(str(co.ONTOLOGY),co.ONTOLOGY.stat().st_mtime_ns) if co.ONTOLOGY.is_file() else None
 
+def working_graph_node(state):
+    req=state["req"];op=state.get("opportunity");mode=state["config"]["working_graph"]
+    if req["mode"]=="discovery" and not op:
+        return event(state,"working_graph","skipped","적격 탐색 주제 없음; 추가 검색·모델 호출 생략")
+    prepared=discovery.planner_request(dict(req,mode="new"),op) if op else req
+    seed=retrieval.retrieve(prepared,True)
+    selected,trace,metrics=wg.prepare(prepared,seed,mode=mode,base=v2_graph(),read_cards=read_cards)
+    return event(state,"working_graph","ok",f"질문별 탐색 {metrics['focused_queries']}회 · 신규 선택 {metrics['new_selected']}개 · 남은 탐색 항목 {metrics['unresolved']}개",working_seed=selected,working_trace=trace,working_metrics=metrics)
+
 def validate_v2(state):
     out=validate_node(state)
+    out["config"]["working_graph"]=state.get("config",{}).get("working_graph","static")
     out["config"]["max_iterations"]=min(v2.MAX_ITERATIONS,max(0,int(state.get("config",{}).get("max_iterations",v2.MAX_ITERATIONS))))
     return out
 def add_usage(result,usage,role):
@@ -263,11 +287,24 @@ def add_usage(result,usage,role):
     tokens=t.setdefault("tokens",{});times=t.setdefault("latencies_s",{})
     tokens["input"]=tokens.get("input",0)+int(usage["input_tokens"]);tokens["output"]=tokens.get("output",0)+int(usage["output_tokens"])
     times["generation"]=times.get("generation",0)+float(usage["response_seconds"])
+def gate_dynamic_sources(p,source,req,stage):
+    trace=p.get("trace",{}).get("working_graph")
+    if not trace or trace.get("mode")!="dynamic":return source
+    allowed=wg.review_gate(req,list(source.values()),v2_graph(),read_cards,trace,stage)
+    p["telemetry"]["working_graph"]["conflicts"]=len(trace["conflict_ids"])
+    return {c["id"]:c for c in allowed}
+
+def has_working_conflict(p):
+    trace=p.get("trace",{}).get("working_graph") or {}
+    return trace.get("mode")=="dynamic" and bool(trace.get("conflict_ids"))
+
 def extract_v2(state):
     p=copy.deepcopy(state["result"]);seg=v2.segments(p)
     # Never trust rendered copies; fetch each known ID from the immutable index.
     ids=list(dict.fromkeys(c["id"] for c in p.get("evidence_cards",[]) if isinstance(c,dict) and isinstance(c.get("id"),str)))[:32]
     source={k:c for k,c in read_cards(ids).items() if k==c.get("id")}
+    if state.get("config",{}).get("working_graph")=="dynamic":
+        source=gate_dynamic_sources(p,source,state["req"],"initial_verification")
     orig=p.get("decision","abstain")
     if orig=="abstain":
         # No speculative prose from an abstaining planner is exposed. Facts can be independently rebound.
@@ -313,8 +350,13 @@ def retrieve_counterevidence(state):
     p=copy.deepcopy(state["result"]);source=dict(state["source"])
     added,n,events=v2.targeted_search(state["ledger"],state["req"],source,v2_graph())
     source.update({k:c for k,c in added.items() if k==c.get("id") and not v2.source_codes(c,state["req"])})
-    return event(state,"targeted_retrieval","ok" if added else "insufficient",
-                 f"동일 스냅샷 FTS·범위 제한 {n}개 질의 · 추가 원문 {len(added)}개",
+    added_ids=set(added)
+    if state.get("config",{}).get("working_graph")=="dynamic":
+        source=gate_dynamic_sources(p,source,state["req"],"targeted_verification")
+        added_ids.intersection_update(source)
+        events=[dict(e,source_ids=[k for k in e.get("source_ids",[]) if k in added_ids]) for e in events]
+    return event(state,"targeted_retrieval","ok" if added_ids else "insufficient",
+                 f"동일 스냅샷 FTS·범위 제한 {n}개 질의 · 추가 원문 {len(added_ids)}개",
                  result=p,source=source,iteration=state["iteration"]+1,retrieval_count=state.get("retrieval_count",0)+n,retrieval_events=[*state.get("retrieval_events",[]),*events])
 def clear_proposal(p,req,arm):
     safe=no_evidence(req,arm)
@@ -330,7 +372,7 @@ def repair_v2(state):
         if any(ref not in known for ref in refs):
             r["status"]="insufficient";r["hard"]=True;r["reason_codes"]=["invalid_citation"]
     bad=[r for r in rows if v2.requires_repair(r)];sections={r["section"] for r in bad};static=[]
-    cross_conflict=any(r.get("cross_conflict") for r in rows)
+    cross_conflict=(state.get("config",{}).get("working_graph")=="dynamic" and has_working_conflict(p)) or any(r.get("cross_conflict") for r in rows)
     good_exact={r["source_claim_id"]:r for r in rows if r.get("original") and r["status"]=="supported" and not r.get("hard")}
     # Neither a missing source nor a malformed reviewer may leave dependent factual prose.
     unavailable=not state.get("adjudication_ok") or not state.get("extract_ok")
@@ -403,7 +445,7 @@ def final_gate(state):
     issues=[{"claim_id":r["claim_id"],"section":r["section"],"reason":"원문·맥락 검증 불충족","reason_codes":r["reason_codes"]} for r in any_bad]
     if not state.get("extract_ok") or not state.get("adjudication_ok"):
         issues.append({"section":"verification","reason":"검증 출력이 불완전하거나 사용할 수 없어 기획 문구를 보류","reason_codes":["verifier_output_invalid"]})
-    if any(r.get("cross_conflict") for r in rows):issues.append({"section":"source_consistency","reason":"동일 관측 범위의 직접 출처 값이 서로 달라 단일 결론 보류","reason_codes":["source_discrepancy"]})
+    if (state.get("config",{}).get("working_graph")=="dynamic" and has_working_conflict(p)) or any(r.get("cross_conflict") for r in rows):issues.append({"section":"source_consistency","reason":"동일 관측 범위의 직접 출처 값이 서로 달라 단일 결론 보류","reason_codes":["source_discrepancy"]})
     if integrity_fail:issues.append({"section":"final_output","reason":"최종 재검증 실패로 안전한 사실/보류만 반환","reason_codes":["final_integrity_failed"]})
     # Store only a public ledger; no full model messages, source excerpts, or private reasoning.
     entries=[]
@@ -433,14 +475,19 @@ def gate_bank_v2(review,p,source,op):
     meaningful={t for t in terms if len(t)>=3 and t not in {"서비스","고객","금융","가상","제안","은행","검증","사용자","기능","해당","조건"}}
     if not meaningful or any(not (meaningful & set(retrieval.terms(c.get("title","")+" "+c.get("text","")))) for c in pair):return fallback
     return candidate
-def build_workflow(*,verify_only=False):
+def build_workflow(*,verify_only=False,working_graph="static"):
     from langgraph.graph import StateGraph,START,END
     g=StateGraph(V2State)
     nodes=(("validate_input",validate_v2),("discover_sources",retrieve_node),("plan_service",plan_node),("extract_claims",extract_v2),("bind_evidence",bind_v2),("adjudicate_claims",adjudicate_v2),("targeted_retrieval",retrieve_counterevidence),("repair_or_abstain",repair_v2),("reverify_final",final_gate),("finalize",finalize_node))
     for name,f in nodes:g.add_node(name,f)
     g.add_edge(START,"extract_claims" if verify_only else "validate_input")
     if not verify_only:
-        g.add_edge("validate_input","discover_sources");g.add_edge("discover_sources","plan_service");g.add_edge("plan_service","extract_claims")
+        g.add_edge("validate_input","discover_sources")
+        if working_graph=="static":g.add_edge("discover_sources","plan_service")
+        else:
+            g.add_node("working_graph",working_graph_node)
+            g.add_edge("discover_sources","working_graph");g.add_edge("working_graph","plan_service")
+        g.add_edge("plan_service","extract_claims")
     g.add_edge("extract_claims","bind_evidence");g.add_edge("bind_evidence","adjudicate_claims")
     g.add_conditional_edges("adjudicate_claims",after_adjudicate,{"targeted_retrieval":"targeted_retrieval","repair_or_abstain":"repair_or_abstain"})
     g.add_edge("targeted_retrieval","bind_evidence");g.add_edge("repair_or_abstain","reverify_final");g.add_edge("reverify_final","finalize");g.add_edge("finalize",END)
@@ -448,8 +495,11 @@ def build_workflow(*,verify_only=False):
 def run_workflow(request,arm="O-R1",*,config=None):
     from langsmith import tracing_context
     if not isinstance(request,dict):raise ValueError("요청 데이터는 객체여야 합니다.")
+    mode=(config or {}).get("working_graph","static")
+    if mode not in {"static","dynamic","record_only"}:raise ValueError("알 수 없는 작업 그래프 모드입니다.")
+    if mode!="static" and not arm.startswith("O-"):raise ValueError("작업 그래프는 온톨로지 검색 조건에서만 사용할 수 있습니다.")
     initial={"request":request,"arm":arm,"config":config or {},"workflow_trace":[],"started":time.monotonic()}
-    with tracing_context(enabled=False):state=build_workflow().invoke(initial,config={"recursion_limit":24})
+    with tracing_context(enabled=False):state=build_workflow(working_graph=mode).invoke(initial,config={"recursion_limit":24})
     return state["result"]
 def verify_existing(result,req,*,config=None):
     """Verification-only entry for controlled same-draft tests. No new planning call."""

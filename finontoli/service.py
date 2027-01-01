@@ -42,12 +42,12 @@ def trace_metrics(arm,req,telemetry,decision):
     except Exception:return "unavailable"
 def ui_card(c):
     return {k:v for k,v in c.items() if k not in ("snapshot_url","rdf_class","key")}
-def plan(request,arm="O-R1",*,config=None):
+def plan(request,arm="O-R1",*,config=None,retrieved=None,review_gate=None):
     """No gold labels, prompts, or external URLs are accepted from the caller."""
     start=time.monotonic();req=normalize(request);cfg=config or {}
     if arm not in ARMS:raise ValueError("알 수 없는 평가 조건입니다.")
     isgraph=arm.startswith("O-");review=arm.endswith("-R1");matched=bool(cfg.get("matched_calls",cfg.get("match_calls",False)))
-    cards,paths,ret=retrieval.retrieve(req,isgraph)
+    cards,paths,ret=retrieval.retrieve(req,isgraph) if retrieved is None else retrieved
     events=[{"step":"retrieve","strategy":"RDF+hybrid" if isgraph else "hybrid","count":len(cards),"asof_excluded":ret["asof_excluded"]}]
     calls=[];allflags=[];qcost=ret["embedding_input_tokens"];retrieval_s=ret["retrieval_seconds"];old_ids=[c["id"] for c in cards]
     if not cards:
@@ -63,7 +63,8 @@ def plan(request,arm="O-R1",*,config=None):
             # Keep previously used evidence resolvable even if a revision discovers new material.
             used={e for c in claims for e in c["evidence_ids"]};old=cards
             pool=[c for c in old if c["id"] in used]+old[:5]+more+old
-            cards=list({c["id"]:c for c in pool}.values())[:retrieval.K]
+            pool=list({c["id"]:c for c in pool}.values())
+            cards=(review_gate(pool) if review_gate else pool)[:retrieval.K]
             aliases={c["id"]:f"E{i}" for i,c in enumerate(cards,1)}
             for claim in draft["atomic_claims"]:
                 old_alias=claim["card_id"]

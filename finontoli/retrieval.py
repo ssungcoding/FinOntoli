@@ -156,7 +156,7 @@ def paths_for(c,g,query):
     candidates=nodes.get(c["id"]) or nodes.get(c["key"],[])
     dataset=NS+"id/Dataset/"+quote(c["dataset_id"],safe="")
     intended="ServiceImprovementCase" if c["view"]=="sem_service_improvements" else c["rdf_class"]
-    roots=[n for n in candidates if classes[n]==intended and ("hasDataset",dataset) in edges[n]]
+    roots=[n for n in candidates if classes[n]==intended and ("hasDataset",dataset) in edges.get(n,())]
     # A view row can be outside the ABox. Dataset routing is not direct evidence for it.
     chosen=[]
     for n in roots:
@@ -171,7 +171,7 @@ def paths_for(c,g,query):
             chosen.append({"subject":labels[link],"predicate":"routeDataset","object":labels.get(dataset,c["dataset_id"]),"subject_iri":link,"object_iri":dataset,"type":"design_route_not_fact"})
         chosen.append({"subject":labels[t],"predicate":"topicRoutesDataset","object":labels.get(dataset,c["dataset_id"]),"subject_iri":t,"object_iri":dataset,"type":"design_route_not_fact"})
     table=NS+"id/EvidenceTable/"+TABLES.get(c["view"][4:],"")
-    if ("datasetBackedByTable",table) in edges[dataset]:
+    if ("datasetBackedByTable",table) in edges.get(dataset,()):
         chosen.append({"subject":labels[dataset],"predicate":"datasetBackedByTable","object":labels[table],"subject_iri":dataset,"object_iri":table,"type":"table_lineage_not_fact"})
     return chosen
 def eligible(c,asof):

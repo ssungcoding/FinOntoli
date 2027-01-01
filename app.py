@@ -82,9 +82,10 @@ def discovery_form(form):
 
 
 def run_interactive(request, arm):
-    # Evaluation runs its prespecified service directly; only interactive requests use the later graph.
+    # Pass only the application-controlled retrieval strategy, not arbitrary workflow config.
     from finontoli.workflow import run_workflow
-    return run_workflow(request, arm=arm)
+    req=dict(request);strategy=req.pop("working_graph","static")
+    return run_workflow(req, arm=arm, config={"working_graph":strategy})
 
 
 def service_status():
@@ -285,6 +286,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(ui.notice("다시 열어 주세요", "서버가 재시작되었거나 유효한 작업실 요청이 아닙니다."), 403)
         try:
             req, arm = (discovery_form if route=="/discover" else check_form)(form)
+            strategy=form.get("working_graph","static")
+            if strategy not in {"static","dynamic"} or strategy=="dynamic" and not arm.startswith("O-"):
+                raise ValueError("질문별 탐색은 온톨로지 검색 방식에서 선택해 주세요.")
+            if strategy=="dynamic":req["working_graph"]=strategy
         except ValueError as exc:
             return self.reply((ui.discover if route=="/discover" else ui.compose)(TOKEN, form, str(exc)), 422)
         if not SUBMIT_SLOT.acquire(blocking=False):
