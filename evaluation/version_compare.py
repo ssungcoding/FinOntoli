@@ -39,13 +39,13 @@ def lpath(args,role):
     return folderbase(args,role)/"fresh"/args.fresh_set
 
 def condition_lock(args):
-    if Path.cwd().resolve()!=rootset(args):
+    if not Path.cwd().samefile(rootset(args)):
         raise RuntimeError("wrong revision checkout")
     common=fc.OUT.resolve()
     with patch.object(fc,"OUT",folderbase(args,args.role)):
         jobs,dest=fc.lock("fresh","final",args.fresh_set,cumulative_cap=args.cap)
     lock=sc.read(dest/"lock.json")
-    return {"outputs":str(common),"conditions_sha":sc.digest(dest/"lock.json"),"cases_sha":lock["cases_sha"],"gold_sha":lock["gold_sha"],"corpus":lock["corpus"],"index_sha":lock["index_sha"],"ontology_sha256":lock["ontology_sha256"],"model":lock["model"],"judge":lock["evaluation_sha"],"case_order":[[t["id"],g["stratum"]] for t,g,_ in jobs]}
+    return {"outputs":str(common.stat().st_dev)+":"+str(common.stat().st_ino),"conditions_sha":sc.digest(dest/"lock.json"),"cases_sha":lock["cases_sha"],"gold_sha":lock["gold_sha"],"corpus":lock["corpus"],"index_sha":lock["index_sha"],"ontology_sha256":lock["ontology_sha256"],"model":lock["model"],"judge":lock["evaluation_sha"],"case_order":[[t["id"],g["stratum"]] for t,g,_ in jobs]}
 
 def group_dir(args):
     return fc.OUT/"version_comparison"/args.fresh_set
