@@ -42,7 +42,7 @@ def trace_metrics(arm,req,telemetry,decision):
     except Exception:return "unavailable"
 def ui_card(c):
     return {k:v for k,v in c.items() if k not in ("snapshot_url","rdf_class","key")}
-def plan(request,arm="O-R1",*,config=None,retrieved=None,review_gate=None):
+def plan(request,arm="O-R1",*,config=None,retrieved=None,review_gate=None,evidence_limit=None,working_focus=None):
     """No gold labels, prompts, or external URLs are accepted from the caller."""
     start=time.monotonic();req=normalize(request);cfg=config or {}
     if arm not in ARMS:raise ValueError("알 수 없는 평가 조건입니다.")
@@ -50,11 +50,13 @@ def plan(request,arm="O-R1",*,config=None,retrieved=None,review_gate=None):
     cards,paths,ret=retrieval.retrieve(req,isgraph) if retrieved is None else retrieved
     events=[{"step":"retrieve","strategy":"RDF+hybrid" if isgraph else "hybrid","count":len(cards),"asof_excluded":ret["asof_excluded"]}]
     calls=[];allflags=[];qcost=ret["embedding_input_tokens"];retrieval_s=ret["retrieval_seconds"];old_ids=[c["id"] for c in cards]
+    limit=evidence_limit or retrieval.K
+    extra=lambda pool:{"focus":working_focus(pool)} if working_focus else {}
     if not cards:
         draft={"decision":"abstain","summary":"이 기준일까지 확인할 수 있는 자료를 찾지 못했습니다.","alternatives":[],"selected":"","selection_reason":"","experiment":{"hypothesis":"기준일까지 공개된 직접 근거가 있는지 확인합니다.","method":"대상 기관의 원문 공표일과 관측 시점을 확보해 같은 질문을 다시 검증하세요.","kpi":"날짜와 모집단을 확인한 근거 수","success_criterion":"요구한 대상과 시점의 직접 근거를 한 건 이상 확인"},"limitations":["공표되지 않은 자료나 다른 모집단의 관측을 대입하지 않습니다."],"abstention_reason":"기준일 내 적격 근거 없음"}
         claims=[{"id":"C1","kind":"missing","text":draft["summary"],"evidence_ids":[]}];flags=[]
     else:
-        draft,call=planner.generate(req,cards,paths);calls.append(call);claims,flags=planner.audit(draft,cards,req);allflags.extend(flags)
+        draft,call=planner.generate(req,cards,paths,**extra(cards));calls.append(call);claims,flags=planner.audit(draft,cards,req);allflags.extend(flags)
         events.append({"step":"generate","model":call["model_id"],"count":len(claims)})
         if review:
             missing=[c["text"] for c in claims if c["kind"]=="missing"]
@@ -62,9 +64,9 @@ def plan(request,arm="O-R1",*,config=None,retrieved=None,review_gate=None):
             more,p2,r2=retrieval.retrieve(focused,isgraph);qcost+=r2["embedding_input_tokens"];retrieval_s+=r2["retrieval_seconds"]
             # Keep previously used evidence resolvable even if a revision discovers new material.
             used={e for c in claims for e in c["evidence_ids"]};old=cards
-            pool=[c for c in old if c["id"] in used]+old[:5]+more+old
+            pool=old+more if working_focus else [c for c in old if c["id"] in used]+old[:5]+more+old
             pool=list({c["id"]:c for c in pool}.values())
-            cards=(review_gate(pool) if review_gate else pool)[:retrieval.K]
+            cards=(review_gate(pool) if review_gate else pool)[:limit]
             aliases={c["id"]:f"E{i}" for i,c in enumerate(cards,1)}
             for claim in draft["atomic_claims"]:
                 old_alias=claim["card_id"]
@@ -76,7 +78,7 @@ def plan(request,arm="O-R1",*,config=None,retrieved=None,review_gate=None):
             paths=list(allpaths.values())[:45]
             events.append({"step":"review_retrieve","count":len(cards),"flags":len(flags),"scope_checks":["대상","시점","단위","분모","출처"]})
         if review or matched:
-            draft,call=planner.generate(req,cards,paths,prior=draft,issues=flags,format_only=not review);calls.append(call);claims,flags=planner.audit(draft,cards,req);allflags.extend(flags)
+            draft,call=planner.generate(req,cards,paths,prior=draft,issues=flags,format_only=not review,**extra(cards));calls.append(call);claims,flags=planner.audit(draft,cards,req);allflags.extend(flags)
             events.append({"step":"review_revision" if review else "format_only","model":call["model_id"],"remaining":len(flags)})
         if flags and draft["decision"]!="abstain":
             draft["decision"]="partial" if any(a["kind"]=="fact" for a in claims) else "abstain"

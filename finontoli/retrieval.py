@@ -177,7 +177,7 @@ def paths_for(c,g,query):
 def eligible(c,asof):
     # Unknown or later-public information is not usable for an as-of question.
     return bool(c.get("known_by") and c["known_by"]<=asof)
-def retrieve(req,graph=False,k=K):
+def retrieve(req,graph=False,k=K,*,static_extension=0):
     begin=time.monotonic();dbp,vp,mp=filenames()
     if not all(p.is_file() for p in (dbp,vp,mp)):raise RuntimeError("검색 인덱스가 준비되지 않았습니다. python -m finontoli.index 명령을 먼저 실행하세요.")
     if graph and not co.ONTOLOGY.is_file():raise RuntimeError("최종 온톨로지가 아직 준비되지 않았습니다.")
@@ -218,8 +218,18 @@ def retrieve(req,graph=False,k=K):
         if counts[grp]>=max(2,k//3):continue
         chosen.append(i);counts[grp]+=1
         if len(chosen)==k:break
+    # A matched-context control uses the NEXT ranked cards of this same retrieval.
+    # Keep the original seed selection and diversity cap exactly unchanged.
+    extension=[]
+    if static_extension:
+        for i in sorted(choices,key=lambda x:(-rank[x],x)):
+            if i in chosen:continue
+            c=loaded[i];grp=(c["view"],c["product_id"] or c["dataset_id"])
+            if counts[grp]>=max(2,k//3):continue
+            extension.append(loaded[i]);counts[grp]+=1
+            if len(extension)==min(3,max(0,int(static_extension))):break
     # Interleave evidence cards so a high-degree product cannot exhaust every trace slot.
     longest=max((len(pathmap.get(i,[])) for i in chosen),default=0)
     pathout=[dict(pathmap[i][j],card_id=loaded[i]["id"]) for j in range(longest) for i in chosen if j<len(pathmap.get(i,[]))][:45]
-    return [loaded[i] for i in chosen],pathout,{"candidate_count":len(maybe),"asof_excluded":len(maybe)-n,"retrieval_seconds":round(time.monotonic()-begin,4),"embedding_input_tokens":qtok,"query_embedding_model":EMBED}
+    return [loaded[i] for i in chosen],pathout,{"candidate_count":len(maybe),"asof_excluded":len(maybe)-n,"retrieval_seconds":round(time.monotonic()-begin,4),"embedding_input_tokens":qtok,"query_embedding_model":EMBED,**({"static_extension_cards":extension} if static_extension else {})}
 

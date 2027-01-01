@@ -105,11 +105,11 @@ def test_dynamic_graph_used_by_public_workflow_before_planner():
     with patch.object(workflow,"v2_graph",return_value=ontology),patch.object(workflow,"read_cards",side_effect=read),patch.object(retrieval,"retrieve",return_value=seed) as search,patch.object(service,"plan",side_effect=planned),patch.object(wg,"prepare",side_effect=prepared):
         baseline=workflow.run_workflow(REQ,config={"working_graph":"static","trace_metrics":False})
         assert search.call_count==0
-        dynamic=workflow.run_workflow(REQ,config={"working_graph":"dynamic","trace_metrics":False})
+        dynamic=workflow.run_workflow(REQ,config={"working_graph":"dynamic_v1","trace_metrics":False})
         assert search.call_count==1 and dynamic["trace"]["initial_retrieved_ids"]==[a["id"],b["id"]]
     assert not baseline["trace"].get("working_graph")
     assert baseline["telemetry"]["working_graph"]["mode"]=="static"
-    assert "working_graph" in [n["node"] for n in dynamic["workflow_trace"]]
+    assert "working_graph" in [n["node"] for n in dynamic["workflow_trace"]] and dynamic["telemetry"]["working_graph"]["mode"]=="dynamic_v1"
     assert dynamic["verification"]["version"]==baseline["verification"]["version"]==verifier.VERSION
 
 def test_review_cannot_reintroduce_quarantined_card():

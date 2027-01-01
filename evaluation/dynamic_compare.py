@@ -217,9 +217,10 @@ def run_pair(job, folder):
         print(t["id"], arm, run_one(t, g, arm, folder), flush=True)
 
 
-def summarize(folder, jobs, candidate):
+def summarize(folder, jobs, candidate, *, save=True):
     arms = ["static", candidate]
-    rows = [sc.read(p) for p in sorted(folder.glob("*/*/metrics.json"))]
+    rows = [sc.read(p) for t, _, _ in jobs for arm in arms
+            if (p := folder / t["id"] / arm / "metrics.json").is_file()]
     pair_ids = {t["id"] for t, _, _ in jobs if all((folder / t["id"] / a / "metrics.json").is_file() for a in arms)}
     complete = [r for r in rows if r["case_id"] in pair_ids]
     summary = {"planned_pairs": len(jobs), "complete_pairs": len(pair_ids), "n_valid_arms": len(rows),
@@ -254,7 +255,8 @@ def summarize(folder, jobs, candidate):
         if contrast["n_paired"] < 10: # tiny pilot: point + denominator only
             contrast.update(ci95=None, n_resamples=0)
         summary["paired_effect_candidate_minus_static"][k] = contrast
-    sc.write(folder / "summary.json", summary)
+    if save:
+        sc.write(folder / "summary.json", summary)
     return summary
 
 
@@ -262,7 +264,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("action", choices=("prepare", "run", "summary", "heartbeat"))
     ap.add_argument("--split", choices=("pilot", "heldout"), default="pilot")
-    ap.add_argument("--candidate", choices=("dynamic", "record_only"), default="dynamic")
+    ap.add_argument("--candidate", choices=("dynamic", "dynamic_v1", "record_only"), default="dynamic")
     ap.add_argument("--workers", type=int, choices=(1, 2, 3), default=2)
     args = ap.parse_args()
     if args.action == "heartbeat":

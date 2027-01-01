@@ -61,7 +61,7 @@ flowchart TD
 
 기획 결과는 웹 화면으로 제공되며, 자동 탐색 기획서는 PDF와 Markdown으로 저장할 수 있습니다.
 
-[실행 가이드](docs/setup.md) · [온톨로지 구축](docs/ontology.md)
+[실행 가이드](docs/setup.md) · [온톨로지 구축](docs/ontology.md) · [질문별 근거 탐색 평가](evaluation/DYNAMIC_COMPARE.md)
 
 ## 온톨로지 활용 문의
 

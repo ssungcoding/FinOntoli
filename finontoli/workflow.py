@@ -55,9 +55,13 @@ def plan_node(state):
         result=service.plan(prepared,state["arm"],config={"trace_metrics":False})
     else:
         gate=None;trace=copy.deepcopy(state["working_trace"])
-        if state["config"]["working_graph"]=="dynamic":
+        mode=state["config"]["working_graph"];extra={}
+        if mode in {"dynamic","dynamic_v2_no_search"}:
+            gate=lambda pool: adaptive.review_gate(prepared,pool,v2_graph(),read_cards,trace)
+            extra={"evidence_limit":adaptive.MAX_CARDS,"working_focus":lambda cards:adaptive.focus(trace,cards)}
+        elif mode=="dynamic_v1":
             gate=lambda pool: wg.review_gate(prepared,pool,v2_graph(),read_cards,trace)
-        result=service.plan(prepared,state["arm"],config={"trace_metrics":False},retrieved=injected,review_gate=gate)
+        result=service.plan(prepared,state["arm"],config={"trace_metrics":False},retrieved=injected,review_gate=gate,**extra)
         result["trace"]["working_graph"]=trace
         result["telemetry"]["working_graph"]=dict(state["working_metrics"],conflicts=len(trace["conflict_ids"]))
     if op:result=discovery.add_signals(result,op,req)
@@ -235,7 +239,7 @@ def run_workflow(request,arm="O-R1",*,config=None):
 
 # V2 service graph. The original v1 helpers remain available for the separately fixed
 # audit comparisons; the production entry points below use the deeper verifier.
-from . import verifier as v2, working_graph as wg
+from . import verifier as v2, working_graph as wg, adaptive_search as adaptive
 build_workflow_v1=build_workflow
 run_workflow_v1=run_workflow
 
@@ -270,8 +274,12 @@ def working_graph_node(state):
     if req["mode"]=="discovery" and not op:
         return event(state,"working_graph","skipped","적격 탐색 주제 없음; 추가 검색·모델 호출 생략")
     prepared=discovery.planner_request(dict(req,mode="new"),op) if op else req
-    seed=retrieval.retrieve(prepared,True)
-    selected,trace,metrics=wg.prepare(prepared,seed,mode=mode,base=v2_graph(),read_cards=read_cards)
+    seed=retrieval.retrieve(prepared,True,static_extension=adaptive.MAX_EXTRA) if mode=="dynamic_v2_no_search" else retrieval.retrieve(prepared,True)
+    if mode in {"dynamic","dynamic_v2_no_search"}:
+        selected,trace,metrics=adaptive.prepare(prepared,seed,base=v2_graph(),read_cards=read_cards,mode=mode)
+    else:
+        selected,trace,metrics=wg.prepare(prepared,seed,mode="dynamic" if mode=="dynamic_v1" else mode,base=v2_graph(),read_cards=read_cards)
+        if mode=="dynamic_v1":trace["mode"]=metrics["mode"]=mode
     return event(state,"working_graph","ok",f"질문별 탐색 {metrics['focused_queries']}회 · 신규 선택 {metrics['new_selected']}개 · 남은 탐색 항목 {metrics['unresolved']}개",working_seed=selected,working_trace=trace,working_metrics=metrics)
 
 def validate_v2(state):
@@ -287,24 +295,26 @@ def add_usage(result,usage,role):
     tokens=t.setdefault("tokens",{});times=t.setdefault("latencies_s",{})
     tokens["input"]=tokens.get("input",0)+int(usage["input_tokens"]);tokens["output"]=tokens.get("output",0)+int(usage["output_tokens"])
     times["generation"]=times.get("generation",0)+float(usage["response_seconds"])
-def gate_dynamic_sources(p,source,req,stage):
+def gate_dynamic_sources(p,source,req,stage,opportunity=None):
     trace=p.get("trace",{}).get("working_graph")
-    if not trace or trace.get("mode")!="dynamic":return source
-    allowed=wg.review_gate(req,list(source.values()),v2_graph(),read_cards,trace,stage)
+    if not trace or trace.get("mode") not in {"dynamic","dynamic_v1","dynamic_v2_no_search"}:return source
+    gate=adaptive.review_gate if trace.get("policy_version")==2 else wg.review_gate
+    graph_request=discovery.planner_request(dict(req,mode="new"),opportunity) if opportunity else req
+    allowed=gate(graph_request,list(source.values()),v2_graph(),read_cards,trace,stage)
     p["telemetry"]["working_graph"]["conflicts"]=len(trace["conflict_ids"])
     return {c["id"]:c for c in allowed}
 
 def has_working_conflict(p):
     trace=p.get("trace",{}).get("working_graph") or {}
-    return trace.get("mode")=="dynamic" and bool(trace.get("conflict_ids"))
+    return trace.get("mode") in {"dynamic","dynamic_v1","dynamic_v2_no_search"} and bool(trace.get("conflict_ids"))
 
 def extract_v2(state):
     p=copy.deepcopy(state["result"]);seg=v2.segments(p)
     # Never trust rendered copies; fetch each known ID from the immutable index.
     ids=list(dict.fromkeys(c["id"] for c in p.get("evidence_cards",[]) if isinstance(c,dict) and isinstance(c.get("id"),str)))[:32]
     source={k:c for k,c in read_cards(ids).items() if k==c.get("id")}
-    if state.get("config",{}).get("working_graph")=="dynamic":
-        source=gate_dynamic_sources(p,source,state["req"],"initial_verification")
+    if state.get("config",{}).get("working_graph") in {"dynamic","dynamic_v1","dynamic_v2_no_search"}:
+        source=gate_dynamic_sources(p,source,state["req"],"initial_verification",state.get("opportunity"))
     orig=p.get("decision","abstain")
     if orig=="abstain":
         # No speculative prose from an abstaining planner is exposed. Facts can be independently rebound.
@@ -351,8 +361,8 @@ def retrieve_counterevidence(state):
     added,n,events=v2.targeted_search(state["ledger"],state["req"],source,v2_graph())
     source.update({k:c for k,c in added.items() if k==c.get("id") and not v2.source_codes(c,state["req"])})
     added_ids=set(added)
-    if state.get("config",{}).get("working_graph")=="dynamic":
-        source=gate_dynamic_sources(p,source,state["req"],"targeted_verification")
+    if state.get("config",{}).get("working_graph") in {"dynamic","dynamic_v1","dynamic_v2_no_search"}:
+        source=gate_dynamic_sources(p,source,state["req"],"targeted_verification",state.get("opportunity"))
         added_ids.intersection_update(source)
         events=[dict(e,source_ids=[k for k in e.get("source_ids",[]) if k in added_ids]) for e in events]
     return event(state,"targeted_retrieval","ok" if added_ids else "insufficient",
@@ -362,6 +372,60 @@ def clear_proposal(p,req,arm):
     safe=no_evidence(req,arm)
     for key in ("summary","alternatives","selected","selection_reason","experiment","limitations","abstention_reason","decision"):p[key]=copy.deepcopy(safe[key])
     return p
+def certified_field(state,section,field,value):
+    """Only complete verified proposal/hypothesis fields can survive into a partial design."""
+    segs=[s for s in state["segments"] if s["section"]==section and s["field_path"].split(":")[0]==field]
+    if not segs:return None
+    ids={s["segment_id"] for s in segs};rows=[r for r in state["ledger"] if r["segment_id"] in ids]
+    if {r["segment_id"] for r in rows}!=ids or any(v2.requires_repair(r) or r["kind"] not in {"proposal","hypothesis"} for r in rows):return None
+    return copy.deepcopy(value)
+
+def adaptive_repair(p,state,static):
+    """Never promote an invalid draft claim. A controlled partial is a next-step design."""
+    if state.get("config",{}).get("working_graph") not in {"dynamic","dynamic_v2_no_search"}:return static
+    req=state["req"];trace=p.get("trace",{}).get("working_graph") or {}
+    if state.get("opportunity"):
+        req=discovery.planner_request(dict(req,mode="new"),state["opportunity"])
+    facts=[c for c in p.get("atomic_claims",[]) if c.get("kind")=="fact"]
+    missing=adaptive.uncovered_requirements(req,trace,facts)
+    if p["decision"]!="abstain":
+        if not missing:return static
+        if adaptive.determination(req) and not adaptive.planning_goal(req):
+            clear_proposal(p,req,state["arm"]);p["atomic_claims"]=facts
+        else:
+            p["decision"]="partial"
+            note="질문에 명시된 일부 관측 항목은 직접 원문을 추가 확인한 후 판단합니다."
+            p["limitations"]=[*p.get("limitations",[]),note];return [*static,("limitations",note)]
+    if (state.get("adjudication_ok") and state.get("extract_ok") and not state.get("no_model_abstain")
+        and not has_working_conflict(p) and adaptive.conservative_plan_allowed(req,trace,facts)):
+        # The validated facts stay separate. These phrases are proposals for
+        # verification and UI design only, with no factual premise or promised outcome.
+        p["decision"]="partial";p["summary"]="확인된 원자료를 표시하는 조건부 기획안입니다. 검증되지 않은 기능·효과는 보류합니다."
+        p["alternatives"]=[{"id":"A","title":"근거 확인형 안내","description":"확인된 관측값과 적용 범위만 화면에 표시하는 시안을 검토합니다.",
+            "tradeoff":"추가 확인이 필요한 조건은 자동 추천하지 않습니다.","preserve":["검증된 원문 조건만 표시"],"change":["근거 범위와 미확인 항목 구분 표시"]},
+            {"id":"B","title":"조건 점검형 안내","description":"사용자가 확인해야 할 조건과 원문 확인 절차를 분리한 시안을 검토합니다.",
+            "tradeoff":"별도 자료 확인 절차가 필요합니다.","preserve":["검증된 원문 조건만 표시"],"change":["조건 확인 단계 추가"]}]
+        p["selected"]="A";p["selection_reason"]="확인된 근거만 먼저 제시하는 시안으로 검토하며, 실제 적합성은 사용자 실험에서 확인합니다."
+        p["experiment"]={"hypothesis":"조건과 출처를 구분해 제시하는 시안의 이해도를 검토합니다.","method":"두 시안의 원자료 조건 표시와 질문별 정답률을 동일 과제로 비교합니다.","kpi":"조건 이해 문항 정답률과 오류 건수","success_criterion":"원자료 불일치가 없고 실험 전 정한 이해도 기준을 충족"}
+        p["limitations"]=["부분 기획안이며 관측되지 않은 성과는 추정하지 않습니다.","미확인 기능 및 조건은 실제 자료와 담당자 검토가 필요합니다."];p["abstention_reason"]=""
+    else:
+        if has_working_conflict(p):return static  # retain conflict-specific result
+        kind,check=adaptive.missing_summary(req)
+        p["abstention_reason"]="현재 확정할 수 없는 항목: "+kind+". 원자료가 해당 요청 전체를 직접 뒷받침하는지 확인되지 않았습니다."
+        p["experiment"]={"hypothesis":"요청과 동일한 관측 범위의 직접 자료를 확인할 수 있는지 조사합니다.","method":check+" 확보 후 기존 자료와 대상·시점·단위·지표를 대조합니다.","kpi":"요청 항목 중 직접 원문으로 확인된 항목 수","success_criterion":"요청한 각 항목의 대상·기간·값·단위·출처가 모두 일치할 때만 후속 판단"}
+    templates=[(s["section"],s["statement"]) for s in v2.segments(p) if (s["structured"] or {}).get("kind")!="fact"]
+    if p["decision"]=="partial":
+        # Keep copied fields in their original sections so the final verifier
+        # can recheck their certificates and original proofs.
+        originals={a["id"]:a for a in state["result"].get("alternatives",[])}
+        for target in p["alternatives"]:
+            original=originals.get(target["id"],{})
+            section="alternative:"+target["id"]
+            for field in ("title","description","tradeoff","preserve","change"):
+                value=certified_field(state,section,field,original.get(field))
+                if value:target[field]=value
+    return templates
+
 def repair_v2(state):
     p=copy.deepcopy(state["result"]);original=p.get("atomic_claims",[]);rows=copy.deepcopy(state["ledger"]);source=state["source"];req=state["req"]
     import re
@@ -372,7 +436,7 @@ def repair_v2(state):
         if any(ref not in known for ref in refs):
             r["status"]="insufficient";r["hard"]=True;r["reason_codes"]=["invalid_citation"]
     bad=[r for r in rows if v2.requires_repair(r)];sections={r["section"] for r in bad};static=[]
-    cross_conflict=(state.get("config",{}).get("working_graph")=="dynamic" and has_working_conflict(p)) or any(r.get("cross_conflict") for r in rows)
+    cross_conflict=(state.get("config",{}).get("working_graph") in {"dynamic","dynamic_v1","dynamic_v2_no_search"} and has_working_conflict(p)) or any(r.get("cross_conflict") for r in rows)
     good_exact={r["source_claim_id"]:r for r in rows if r.get("original") and r["status"]=="supported" and not r.get("hard")}
     # Neither a missing source nor a malformed reviewer may leave dependent factual prose.
     unavailable=not state.get("adjudication_ok") or not state.get("extract_ok")
@@ -406,6 +470,7 @@ def repair_v2(state):
             static=[(s["section"],s["statement"]) for s in v2.segments(p) if not (s["structured"] or {}).get("kind")=="fact"]
         elif bad:
             p["decision"]="partial"
+    static=adaptive_repair(p,dict(state,ledger=rows),static)
     # All card copies come from trusted SQLite, never the raw draft's display URL.
     eligible_source={i:c for i,c in source.items() if not v2.source_codes(c,req)}
     p["evidence_cards"]=[service.ui_card(c) for c in eligible_source.values()]
@@ -445,7 +510,7 @@ def final_gate(state):
     issues=[{"claim_id":r["claim_id"],"section":r["section"],"reason":"원문·맥락 검증 불충족","reason_codes":r["reason_codes"]} for r in any_bad]
     if not state.get("extract_ok") or not state.get("adjudication_ok"):
         issues.append({"section":"verification","reason":"검증 출력이 불완전하거나 사용할 수 없어 기획 문구를 보류","reason_codes":["verifier_output_invalid"]})
-    if (state.get("config",{}).get("working_graph")=="dynamic" and has_working_conflict(p)) or any(r.get("cross_conflict") for r in rows):issues.append({"section":"source_consistency","reason":"동일 관측 범위의 직접 출처 값이 서로 달라 단일 결론 보류","reason_codes":["source_discrepancy"]})
+    if (state.get("config",{}).get("working_graph") in {"dynamic","dynamic_v1","dynamic_v2_no_search"} and has_working_conflict(p)) or any(r.get("cross_conflict") for r in rows):issues.append({"section":"source_consistency","reason":"동일 관측 범위의 직접 출처 값이 서로 달라 단일 결론 보류","reason_codes":["source_discrepancy"]})
     if integrity_fail:issues.append({"section":"final_output","reason":"최종 재검증 실패로 안전한 사실/보류만 반환","reason_codes":["final_integrity_failed"]})
     # Store only a public ledger; no full model messages, source excerpts, or private reasoning.
     entries=[]
@@ -496,7 +561,7 @@ def run_workflow(request,arm="O-R1",*,config=None):
     from langsmith import tracing_context
     if not isinstance(request,dict):raise ValueError("요청 데이터는 객체여야 합니다.")
     mode=(config or {}).get("working_graph","static")
-    if mode not in {"static","dynamic","record_only"}:raise ValueError("알 수 없는 작업 그래프 모드입니다.")
+    if mode not in {"static","dynamic","dynamic_v1","dynamic_v2_no_search","record_only"}:raise ValueError("알 수 없는 작업 그래프 모드입니다.")
     if mode!="static" and not arm.startswith("O-"):raise ValueError("작업 그래프는 온톨로지 검색 조건에서만 사용할 수 있습니다.")
     initial={"request":request,"arm":arm,"config":config or {},"workflow_trace":[],"started":time.monotonic()}
     with tracing_context(enabled=False):state=build_workflow(working_graph=mode).invoke(initial,config={"recursion_limit":24})
