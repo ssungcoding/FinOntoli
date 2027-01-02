@@ -163,6 +163,126 @@ def read_cards_by_ids(ids):
         return {card_id: json.loads(payload) for card_id, payload in rows}
 
 
+def _public_card_copy(card):
+    return {k: v for k, v in card.items() if k not in ("snapshot_url", "rdf_class", "key")}
+
+
+def search_evidence(query="", *, view="", as_of="", limit=20):
+    """Zero-API-cost local FTS5 search for inspecting the materialized evidence corpus."""
+    db_path, _, manifest_path = filenames()
+    if not db_path.is_file():
+        return {"ready": False, "cards": [], "total_cards": 0, "views": [], "matched": 0, "datasets": 0}
+
+    manifest = {}
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+
+    cap = max(1, min(int(limit), 50))
+    clean_query = co.public_text(query, 300)
+    clean_view = view if view.startswith("sem_") and view[4:] in co.SPECS else ""
+
+    with connect_ro(db_path) as db:
+        view_counts = [
+            (view_name, count)
+            for view_name, count in db.execute(
+                "SELECT json_extract(payload, '$.view') AS v, COUNT(*) FROM card GROUP BY v ORDER BY COUNT(*) DESC"
+            )
+            if view_name
+        ]
+        total_cards = sum(count for _, count in view_counts)
+
+        where_clauses = []
+        params = []
+        if clean_view:
+            where_clauses.append("json_extract(c.payload, '$.view') = ?")
+            params.append(clean_view)
+        if as_of:
+            where_clauses.append(
+                "json_extract(c.payload, '$.known_by') IS NOT NULL "
+                "AND json_extract(c.payload, '$.known_by') != '' "
+                "AND json_extract(c.payload, '$.known_by') <= ?"
+            )
+            params.append(as_of)
+
+        if clean_query:
+            words = terms(clean_query)[:40]
+            fts_expr = " OR ".join(f'"{word}"' for word in words) or '""'
+            extra_sql = (" AND " + " AND ".join(where_clauses)) if where_clauses else ""
+            raw_rows = db.execute(
+                "SELECT c.payload FROM lex JOIN card c ON c.idx = lex.rowid - 1 "
+                f"WHERE lex MATCH ?{extra_sql} ORDER BY bm25(lex) LIMIT 400",
+                (fts_expr, *params),
+            ).fetchall()
+        elif where_clauses:
+            where_sql = " AND ".join(where_clauses)
+            raw_rows = db.execute(
+                f"SELECT c.payload FROM card c WHERE {where_sql} ORDER BY c.idx LIMIT 400",
+                tuple(params),
+            ).fetchall()
+        else:
+            # Show representative cards across diverse views when no filter is entered.
+            raw_rows = db.execute(
+                "SELECT payload FROM card WHERE idx % MAX(1, ? / 60) = 0 ORDER BY idx LIMIT 120",
+                (max(total_cards, 1),),
+            ).fetchall()
+
+    matched_cards = []
+    for (payload,) in raw_rows:
+        card = json.loads(payload)
+        if clean_view and card.get("view") != clean_view:
+            continue
+        if as_of and not eligible(card, as_of):
+            continue
+        matched_cards.append(_public_card_copy(card))
+
+    return {
+        "ready": True,
+        "cards": matched_cards[:cap],
+        "matched": len(matched_cards),
+        "total_cards": total_cards,
+        "datasets": manifest.get("datasets", 0),
+        "views": view_counts,
+    }
+
+
+def ontology_summary():
+    """Return non-sensitive aggregate validation stats if local ontology outputs exist."""
+    summary = {"ready": co.ONTOLOGY.is_file()}
+    val_path = co.ONTOLOGY.parent / "final_validation.json"
+    if val_path.is_file():
+        try:
+            data = json.loads(val_path.read_text(encoding="utf-8"))
+            summary.update({
+                "triples": data.get("final_triples"),
+                "classes": data.get("declared_project_classes"),
+                "individuals": data.get("named_individuals"),
+                "shacl_conforms": data.get("shacl_extension_conforms"),
+                "datasets": (data.get("supplement") or {}).get("datasets"),
+                "routes": (data.get("supplement") or {}).get("routes"),
+                "tables": (data.get("supplement") or {}).get("tables"),
+            })
+        except (OSError, ValueError):
+            pass
+
+    prot_path = co.ONTOLOGY.parent / "protege_validation.json"
+    if prot_path.is_file():
+        try:
+            pdata = json.loads(prot_path.read_text(encoding="utf-8"))
+            owl_res = (pdata.get("results") or {}).get("finontoli_final.owl") or {}
+            schema_res = (pdata.get("results") or {}).get("finontoli_final_schema.ttl") or {}
+            summary.update({
+                "owl_dl_violations": owl_res.get("violations"),
+                "hermit_consistent": owl_res.get("consistent"),
+                "unsatisfiable_classes": schema_res.get("unsatisfiable_named_classes"),
+            })
+        except (OSError, ValueError):
+            pass
+    return summary
+
+
 def _build_sqlite_index(cards, target_path):
     with closing(sqlite3.connect(target_path)) as db:
         with db:
