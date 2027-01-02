@@ -137,6 +137,105 @@ class HttpTests(unittest.TestCase):
             self.assertNotIn("sensitive-provider-text",doc)
             self.assertIn("기획안을 만들지 못했습니다",doc)
 
+    def test_async_json_job_lifecycle_and_all_mode_export(self):
+        import json
+        import time
+
+        form = dict(ui.PRESETS["new"], as_of="2026-12-31", token=app.TOKEN)
+        self.assertEqual(
+            self.hit("POST", "/plan", dict(form, token="bad"), {"Accept": "application/json"})[0],
+            403,
+        )
+
+        def stub(req, *, on_step=None):
+            if on_step:
+                on_step("validate_input", "ok", "입력 검증")
+                on_step("finalize", "ok", "완료")
+            return {
+                "mode": req["mode"],
+                "as_of": req["as_of"],
+                "decision": "propose",
+                "summary": "신규 서비스 요약",
+                "selected": "A",
+                "alternatives": [
+                    {"id": "A", "title": "적금 가이드", "description": "조건 구분 안내", "tradeoff": "검증 필요"}
+                ],
+                "atomic_claims": [],
+                "evidence_cards": [],
+                "experiment": {"hypothesis": "가설", "method": "방법", "kpi": "지표", "success_criterion": "기준"},
+            }
+
+        with patch.object(app, "run_interactive", stub):
+            status, _, body = self.hit("POST", "/plan", form, {"Accept": "application/json"})
+            self.assertEqual(status, 202)
+            payload = json.loads(body)
+            job_url = payload["job_url"]
+
+            final_job = None
+            for _ in range(40):
+                st, _, jbody = self.hit("GET", job_url, headers={"Accept": "application/json"})
+                self.assertEqual(st, 200)
+                final_job = json.loads(jbody)
+                if final_job["status"] != "running":
+                    break
+                time.sleep(0.05)
+
+        self.assertEqual(final_job["status"], "done")
+        self.assertEqual([s["node"] for s in final_job["steps"]], ["validate_input", "finalize"])
+        res_url = final_job["result_url"]
+        st, _, html = self.hit("GET", res_url)
+        self.assertEqual(st, 200)
+        self.assertNotIn("<script", html)
+        self.assertIn(res_url + "/memo.md", html)
+        self.assertIn(res_url + "/memo.pdf", html)
+        self.assertEqual(self.hit("GET", res_url + "/memo.md")[0], 200)
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", res_url + "/memo.pdf")
+        resp = conn.getresponse()
+        raw_pdf = resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(raw_pdf.startswith(b"%PDF"))
+
+    def test_evidence_explorer_ui_js_and_prefill(self):
+        self.assertEqual(self.hit("GET", "/ui.js")[0], 200)
+        fake_cards = {
+            "ready": True,
+            "total_cards": 17076,
+            "datasets": 65,
+            "matched": 1,
+            "views": [("sem_product_rate_comparison", 10)],
+            "cards": [{
+                "id": "sem_product_rate_comparison:1",
+                "view": "sem_product_rate_comparison",
+                "title": "합성 <script> 적금",
+                "text": "기본금리 3.5%",
+                "measured_subject": "가상은행",
+                "product_name": "가상적금",
+                "scope": "금리 옵션",
+                "observed_at": "2026-12",
+                "known_by": "2026-12-31",
+                "strength": "DIRECT",
+                "value": "3.5",
+                "unit": "%",
+                "denominator": "",
+                "limit": "공시 기준",
+                "source_url": "https://www.fsc.go.kr/",
+            }],
+        }
+        with patch.object(app, "evidence_search", return_value=(fake_cards, {"classes": 44, "triples": 315000, "hermit_consistent": "true", "owl_dl_violations": "0"})):
+            st, _, html = self.hit("GET", "/evidence?q=%EC%A0%81%EA%B8%88")
+        self.assertEqual(st, 200)
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertIn("17,076개", html)
+        self.assertIn("이 조건으로 기획 시작", html)
+
+        st, _, prefilled = self.hit("GET", "/?institution=%EA%B0%80%EC%83%81%EC%9D%80%ED%96%89&product=%EA%B0%80%EC%83%81%EC%A0%81%EA%B8%88")
+        self.assertEqual(st, 200)
+        self.assertIn("가상은행", prefilled)
+        self.assertIn("가상적금", prefilled)
+
 
 if __name__=="__main__":
     unittest.main()

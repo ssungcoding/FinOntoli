@@ -8,16 +8,16 @@ import json
 import re
 from urllib.parse import quote
 
-from . import corpus as co, planner, retrieval, service, verifier
+from . import corpus as co, formatting, planner, retrieval, service, verifier
 
 # Only observed/public indicators and documented service feedback/events seed opportunities.
 SIGNALS = {
     "sem_published_indicators": 5,
-    "sem_survey_answer_distribution": 3,
-    "sem_survey_choice_distribution": 3,
-    "sem_customer_feedback": 2,
-    "sem_service_improvements": 2,
-    "sem_service_notices": 3,
+    "sem_survey_answer_distribution": 3.5,
+    "sem_survey_choice_distribution": 3.5,
+    "sem_customer_feedback": 3,
+    "sem_service_improvements": 2.5,
+    "sem_service_notices": 1.5,
 }
 
 # Choose the field that best represents what was actually observed, not an inferred trend.
@@ -197,8 +197,8 @@ def planner_request(req, op):
     lines = [f"{c['title']} ({c['observed_at'] or '시점 미상'})" for c in op["cards"]]
     need_text = (
         f"{req['need']} | 우선 검토 주제: {op['topic']} | 공개 탐색 신호: {'; '.join(lines)} | "
-        "근거 범위 안에서 금융 서비스 하나를 최종 선정하고, 시행 전 검증 가설과 계획을 작성. "
-        "은행 특정 근거 부족 시 업권 수준."
+        "단순 공지 배너가 아니라 고객의 금융 이용 불편을 해결하는 구체적인 서비스/UX 기획 대안 A·B(화면 흐름·유지조건·변경항목·트레이드오프)를 설계하고 "
+        "비교 논리와 실행 가능한 검증 계획을 작성. 은행 특정 근거 부족 시 업권 수준."
     )
     result["need"] = co.public_text(need_text, 1800)
     return result
@@ -350,6 +350,9 @@ def make_document(plan_result, op, verification):
         for alt in plan_result["alternatives"]
     ]
     missing_texts = [c["text"] for c in plan_result["atomic_claims"] if c["kind"] == "missing"]
+    feasibility, regulatory_review, risks = formatting.contextual_governance(
+        plan_result, selected=selected, evidence_cards=plan_result.get("evidence_cards")
+    )
     return {
         "service_name": selected.get("title", "추가 근거 확보 후 기획 보류"),
         "target_customer": f"{op['hypothetical_persona']} (가상)",
@@ -358,6 +361,7 @@ def make_document(plan_result, op, verification):
         "bank_evidence_ids": bank["ids"],
         "bank_rationale": bank["rationale"],
         "problem": plan_result["summary"],
+        "expected_impact": formatting.seq(plan_result.get("expected_impact")),
         "trend_hypothesis": f"{op['topic']} 관련 고객·서비스 신호에서 우선 검토할 기획 가설 (시장 증가 추세·실시간 예측 아님)",
         "trend_limit": op["trend_limit"],
         "proposed_functionality": selected.get("description", ""),
@@ -366,13 +370,9 @@ def make_document(plan_result, op, verification):
         "evidence_support": facts,
         "alternatives": alternatives,
         "selection_reason": plan_result.get("selection_reason", ""),
-        "feasibility": "공개 데이터로 프로토타입 검증 가능 여부를 먼저 확인하고, 은행 내부 데이터·인증·운영 연동은 별도 접근권한과 검토 필요.",
-        "regulatory_review": "해당 기능의 최신 상품 약관, 개인정보 처리, 설명·광고 및 금융소비자보호 요건은 준법 담당자가 실제 적용 시 별도 판단합니다. 자동 법률 적합성 판정은 하지 않습니다.",
-        "risks": [
-            "조사 모집단과 실제 서비스 고객군의 불일치",
-            "공시/관측 시점이 현재 운영 상태와 다를 가능성",
-            "제안 효과와 실측 효과의 차이",
-        ],
+        "feasibility": feasibility,
+        "regulatory_review": regulatory_review,
+        "risks": risks,
         "experiment": plan_result["experiment"],
         "unknowns": plan_result.get("limitations", []) + missing_texts,
         "evidence_ids": evidence_ids,
