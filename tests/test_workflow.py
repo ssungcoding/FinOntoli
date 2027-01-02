@@ -34,5 +34,14 @@ class WorkflowTests(unittest.TestCase):
         op=d.find_opportunity(REQ,signal_cards=[c,c],graph=g)
         self.assertEqual(op["source_count"],1);self.assertEqual(op["graph_paths"][0]["type"],"design_route_not_fact")
         c["known_by"]="2027-01-01";self.assertIsNone(d.find_opportunity(REQ,signal_cards=[c],graph=g))
+    def test_discover_entrypoint_passes_discovery_mode_without_legacy_arm(self):
+        seen=[]
+        def stub(req,*,config=None):
+            seen.append((req,config))
+            return {"decision":"abstain"}
+        with patch.object(w,"run_workflow",stub):
+            out=d.discover({"as_of":REQ["as_of"]},config={"trace_metrics":False})
+        self.assertEqual(out["decision"],"abstain")
+        self.assertEqual(seen,[({"as_of":REQ["as_of"],"mode":"discovery"},{"trace_metrics":False})])
 if __name__=="__main__":unittest.main()
 
