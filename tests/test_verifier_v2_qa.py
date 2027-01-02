@@ -309,3 +309,37 @@ def test_static_service_generates_revises_and_reverifies(monkeypatch):
     assert result["arm"] == "O-R1" and result["decision"] == "propose"
     assert result["verification"]["final_reverified"] and result["verification"]["verified_claim_count"] == 1
     assert [e["step"] for e in result["trace"]["events"]] == ["retrieve", "generate", "review_retrieve", "review_revision"]
+
+
+def test_source_codes_does_not_duplicate_missing_provenance():
+    codes = v.source_codes({"source_url": "", "known_by": ""}, REQ)
+    assert codes == ["source_provenance_missing"]
+
+
+def test_targeted_search_matches_korean_period_and_product_subject(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    from finontoli import retrieval
+
+    db_path = tmp_path / "cards.sqlite"
+    c = card(cid="sem_product_rate_comparison:korean-date", subject="가상은행", title="청년적금", base="4.2")
+    with sqlite3.connect(db_path) as db:
+        db.executescript(
+            "CREATE TABLE card(idx INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL);"
+            "CREATE VIRTUAL TABLE lex USING fts5(words);"
+        )
+        db.execute("INSERT INTO card VALUES (0, ?, ?)", (c["id"], json.dumps(c, ensure_ascii=False)))
+        lex_words = " ".join(retrieval.terms(f"{c['title']} {c['measured_subject']} {c['text']}"))
+        db.execute("INSERT INTO lex(rowid, words) VALUES (1, ?)", (lex_words,))
+
+    monkeypatch.setattr(retrieval, "filenames", lambda: (db_path, tmp_path / "e.npy", tmp_path / "i.json"))
+    claim = row(
+        "청년적금 2026년 12월 기본금리는 4.2%다",
+        subject="청년적금",
+        scope=c["scope"],
+        period="2026년 12월",
+        field="base_rate_pct",
+    )
+    claim["hard"] = False
+    added, count, events = v.targeted_search([claim], REQ, {})
+    assert count == 1 and c["id"] in added and events[0]["source_ids"] == [c["id"]]
