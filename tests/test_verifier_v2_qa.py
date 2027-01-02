@@ -343,3 +343,135 @@ def test_targeted_search_matches_korean_period_and_product_subject(tmp_path, mon
     claim["hard"] = False
     added, count, events = v.targeted_search([claim], REQ, {})
     assert count == 1 and c["id"] in added and events[0]["source_ids"] == [c["id"]]
+
+
+def test_field_level_repair_preserves_verified_changes_and_drops_unsafe_description(monkeypatch):
+    c = card()
+    w = qa_mocks(monkeypatch, c)
+    d = draft(c)
+    d["alternatives"] = [
+        {
+            "id": "A",
+            "title": "조건별 금리 비교 화면",
+            "description": "가상은행 고객 만족도 95% 향상이 입증되었다.",
+            "tradeoff": "화면 밀도가 높아질 수 있다.",
+            "preserve": ["기존 공시 금리 표기 유지"],
+            "change": ["우대 조건 충족 여부 체크리스트 추가"],
+        },
+        {
+            "id": "B",
+            "title": "단순 공지",
+            "description": "가상은행 고객 만족도 95% 향상이 입증되었다.",
+            "tradeoff": "검증 필요",
+        },
+    ]
+    out = w.verify_existing(d, REQ, config={"max_iterations": 0})
+    assert out["decision"] == "partial"
+    assert len(out["alternatives"]) == 1
+    kept = out["alternatives"][0]
+    assert kept["id"] == "A" and kept["title"] == "조건별 금리 비교 화면"
+    assert kept["description"] == "" and "95%" not in str(kept)
+    assert kept["preserve"] == ["기존 공시 금리 표기 유지"]
+    assert kept["change"] == ["우대 조건 충족 여부 체크리스트 추가"]
+    assert out["verification"]["final_reverified"]
+
+
+def test_run_workflow_streams_node_steps_via_on_step(monkeypatch):
+    from finontoli import retrieval, workflow
+
+    c = card()
+
+    def generate(req, cards, paths, prior=None, issues=None):
+        proposal = draft(c)
+        proposal["atomic_claims"] = [
+            {"kind": "fact", "text": "", "card_id": "E1", "field": "base_rate_pct", "quote": "3.5"}
+        ]
+        return proposal, {"model_id": "fixture", "input_tokens": 1, "output_tokens": 1, "response_seconds": 0}
+
+    monkeypatch.setattr(planner, "generate", generate)
+    monkeypatch.setattr(
+        retrieval,
+        "retrieve",
+        lambda req: ([c], [], {"asof_excluded": 0, "embedding_input_tokens": 0, "retrieval_seconds": 0}),
+    )
+    monkeypatch.setattr(workflow, "read_cards", lambda ids: {c["id"]: c})
+    monkeypatch.setattr(workflow, "v2_graph", lambda: None)
+    monkeypatch.setattr(v, "extract_claims", fake_extract)
+    monkeypatch.setattr(v, "adjudicate", fake_adjudicate)
+
+    seen = []
+    result = workflow.run_workflow(
+        REQ,
+        config={"trace_metrics": False},
+        on_step=lambda node, st, detail: seen.append((node, st)),
+    )
+    assert result["decision"] == "propose"
+    nodes = [name for name, _ in seen]
+    assert nodes[0] == "validate_input" and nodes[-1] == "finalize"
+    assert "plan_service" in nodes and "reverify_final" in nodes
+
+
+def test_sentence_level_summary_repair_keeps_verified_sentences(monkeypatch):
+    c = card()
+    w = qa_mocks(monkeypatch, c)
+    d = draft(c)
+    d["summary"] = "사회초년생이 우대금리 조건을 한눈에 파악하도록 돕는 화면을 제안한다. 가상은행 고객 만족도 95% 향상이 입증되었다."
+    out = w.verify_existing(d, REQ, config={"max_iterations": 0})
+    assert out["decision"] == "partial"
+    assert "사회초년생이 우대금리 조건을 한눈에 파악하도록 돕는 화면을 제안한다." in out["summary"]
+    assert "95%" not in out["summary"]
+    assert out["verification"]["final_reverified"]
+
+
+def test_field_level_experiment_and_limitations_repair(monkeypatch):
+    c = card()
+    w = qa_mocks(monkeypatch, c)
+    d = draft(c)
+    d["experiment"] = {
+        "hypothesis": "조건 비교 화면이 이해도를 높일 것이다.",
+        "method": "성인 60명을 A/B로 나누어 모의 과제를 수행한다.",
+        "kpi": "우대 조건 정답률 및 오인율",
+        "success_criterion": "제안 기준: 정답률 80% 이상. 가상은행 고객 만족도 95% 향상이 입증되었다.",
+    }
+    d["limitations"] = ["최신 공시 금리 재확인 필요", "가상은행 고객 만족도 95% 향상이 입증되었다."]
+    out = w.verify_existing(d, REQ, config={"max_iterations": 0})
+    assert out["decision"] == "partial"
+    assert out["experiment"]["method"] == "성인 60명을 A/B로 나누어 모의 과제를 수행한다."
+    assert "제안 기준: 정답률 80% 이상." in out["experiment"]["success_criterion"]
+    assert "95%" not in out["experiment"]["success_criterion"]
+    assert out["limitations"] == ["최신 공시 금리 재확인 필요"]
+    assert out["verification"]["final_reverified"]
+
+
+def test_expected_impact_list_repair_preserves_safe_items_after_index_shift(monkeypatch):
+    c = card()
+    w = qa_mocks(monkeypatch, c)
+    d = draft(c)
+    d["expected_impact"] = [
+        "가상은행 고객 만족도 95% 향상이 입증되었다.",
+        "고객 경험: 우대조건 탐색 피로 및 중도 이탈 완화 기대",
+    ]
+    out = w.verify_existing(d, REQ, config={"max_iterations": 0})
+    assert out["decision"] == "partial"
+    assert out["expected_impact"] == ["고객 경험: 우대조건 탐색 피로 및 중도 이탈 완화 기대"]
+    assert out["verification"]["final_reverified"]
+
+
+def test_structural_label_prefix_does_not_create_false_fact_residual():
+    safe_text = "고객 경험: 조건별 확인 경로를 명확히 해 탐색 부담 완화 기대"
+    seg = v.segments({"expected_impact": [safe_text]})
+    body = "조건별 확인 경로를 명확히 해 탐색 부담 완화 기대"
+    rows, ok = v.extraction_rows(
+        seg,
+        {"segments": [{"segment_id": seg[0]["segment_id"], "atoms": [atom(body, kind="hypothesis")]}]},
+    )
+    assert ok and len(rows) == 1 and rows[0]["kind"] == "hypothesis"
+
+    # A numeric or entity-bearing prefix must NEVER be silently ignored.
+    unsafe_text = "우리은행 95%: 가입 안내 화면 제안"
+    seg2 = v.segments({"summary": unsafe_text})
+    rows2, ok2 = v.extraction_rows(
+        seg2,
+        {"segments": [{"segment_id": seg2[0]["segment_id"], "atoms": [atom("가입 안내 화면 제안", kind="proposal")]}]},
+    )
+    assert ok2 and any(r["kind"] == "fact" and "95%" in r["statement"] for r in rows2)

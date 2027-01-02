@@ -106,6 +106,7 @@ def no_evidence(req, arm):
         "arm": arm,
         "decision": "abstain",
         "summary": "기준일까지 확인할 수 있는 공개 기획 근거가 충분하지 않습니다.",
+        "expected_impact": [],
         "atomic_claims": [],
         "alternatives": [],
         "selected": "",
@@ -330,7 +331,7 @@ def retrieve_counterevidence(state):
 def clear_proposal(plan_result, req, arm):
     safe = no_evidence(req, arm)
     for key in (
-        "summary", "alternatives", "selected", "selection_reason",
+        "summary", "expected_impact", "alternatives", "selected", "selection_reason",
         "experiment", "limitations", "abstention_reason", "decision",
     ):
         plan_result[key] = copy.deepcopy(safe[key])
@@ -340,7 +341,7 @@ def clear_proposal(plan_result, req, arm):
 def segment_key(segment):
     section = segment["section"]
     field = segment["field_path"].split(":", 1)[0]
-    return section, "limitations" if section == "limitations" else field, segment["statement"]
+    return section, section if section in {"limitations", "expected_impact"} else field, segment["statement"]
 
 
 def template_keys(result, *sections):
@@ -349,6 +350,108 @@ def template_keys(result, *sections):
         for seg in v2.segments(result)
         if not seg["structured"] and (not sections or seg["section"] in sections)
     ]
+
+
+def _certified_field(segments, rows, section, field_path, value):
+    """Only complete verified proposal/hypothesis/supported-fact fields survive partial repair."""
+    if value is None or value == "":
+        return None
+    if ":" in field_path:
+        segs = [s for s in segments if s["section"] == section and s["field_path"] == field_path]
+    else:
+        segs = [
+            s for s in segments
+            if s["section"] == section and s["field_path"].split(":", 1)[0] == field_path
+        ]
+    if not segs:
+        return None
+    seg_ids = {s["segment_id"] for s in segs}
+    matched = [r for r in rows if r["segment_id"] in seg_ids]
+    if {r["segment_id"] for r in matched} != seg_ids:
+        return None
+    for row in matched:
+        if v2.requires_repair(row):
+            return None
+        if row["kind"] not in {"proposal", "hypothesis", "unknown"} and not (
+            row["kind"] == "fact" and row["status"] == "supported"
+        ):
+            return None
+    return copy.deepcopy(value)
+
+
+def _certified_section_sentences(segments, rows, section, *, field_prefix=None):
+    """Preserve individual verified sentences in a section or field instead of wiping the whole block."""
+    kept = []
+    for seg in segments:
+        if seg["section"] != section or seg.get("structured"):
+            continue
+        if field_prefix is not None and seg["field_path"].split(":", 1)[0] != field_prefix:
+            continue
+        matched = [r for r in rows if r["segment_id"] == seg["segment_id"]]
+        if not matched:
+            continue
+        if all(
+            not v2.requires_repair(r)
+            and (r["kind"] in {"proposal", "hypothesis", "unknown"} or (r["kind"] == "fact" and r["status"] == "supported"))
+            for r in matched
+        ):
+            kept.append(seg["statement"])
+    return "\n".join(kept)
+
+
+def _repair_experiment(draft, segments, rows, fallback_exp):
+    """Retain verified experiment fields/sentences instead of replacing the entire plan on one flagged line."""
+    repaired = {}
+    templates = []
+    for key in ("hypothesis", "method", "kpi", "success_criterion"):
+        kept = _certified_section_sentences(segments, rows, "experiment", field_prefix=key)
+        if kept:
+            repaired[key] = kept
+        else:
+            repaired[key] = fallback_exp[key]
+            templates.append(("experiment", key, repaired[key]))
+    return repaired, templates
+
+
+def _repair_list_items(draft, segments, rows, section):
+    """Retain verified list items individually without discarding the entire list."""
+    kept = []
+    for idx, item in enumerate(draft.get(section, [])):
+        if _certified_field(segments, rows, section, str(idx), item) is not None:
+            kept.append(item)
+    return kept
+
+
+def _repair_alternatives(draft, segments, rows, bad_sections):
+    """Retain verified design fields in their original slots instead of dropping entire alternatives."""
+    retained = []
+    templates = []
+    for pos, alt in enumerate(draft.get("alternatives", []), 1):
+        section = f"alternative:{alt.get('id')}"
+        if section not in bad_sections:
+            retained.append(alt)
+            continue
+
+        repaired = {"id": alt["id"]}
+        for field in ("title", "tradeoff"):
+            repaired[field] = _certified_field(segments, rows, section, field, alt.get(field)) or ""
+        repaired["description"] = (
+            _certified_field(segments, rows, section, "description", alt.get("description"))
+            or _certified_section_sentences(segments, rows, section, field_prefix="description")
+        )
+        for field in ("preserve", "change"):
+            repaired[field] = [
+                item
+                for idx, item in enumerate(alt.get(field, []))
+                if _certified_field(segments, rows, section, f"{field}:{idx}", item) is not None
+            ]
+        if not (repaired["description"] or repaired["change"]):
+            continue
+        if not repaired["title"]:
+            repaired["title"] = f"검증용 시안 {pos}"
+            templates.append((section, "title", repaired["title"]))
+        retained.append(repaired)
+    return retained, templates
 
 
 def repair_v2(state):
@@ -404,23 +507,39 @@ def repair_v2(state):
             or (c.get("kind") == "missing" and f"unknown:{c.get('id')}" not in bad_sections)
         ]
         if "summary" in bad_sections:
-            draft["summary"] = "자료에 의해 확인된 사실과 별도로 검증할 기획 제안을 제시합니다."
-            static_templates.extend(template_keys(draft, "summary"))
-        draft["alternatives"] = [
-            alt for alt in draft.get("alternatives", [])
-            if f"alternative:{alt.get('id')}" not in bad_sections
-        ]
-        if draft.get("selected") not in {a.get("id") for a in draft["alternatives"]}:
+            preserved_summary = _certified_section_sentences(state["segments"], rows, "summary")
+            if preserved_summary:
+                draft["summary"] = preserved_summary
+            else:
+                draft["summary"] = "자료에 의해 확인된 사실과 별도로 검증할 기획 제안을 제시합니다."
+                static_templates.extend(template_keys(draft, "summary"))
+        draft["alternatives"], alt_templates = _repair_alternatives(
+            draft, state["segments"], rows, bad_sections
+        )
+        static_templates.extend(alt_templates)
+        selection_changed = draft.get("selected") not in {a.get("id") for a in draft["alternatives"]}
+        if selection_changed:
             draft["selected"] = draft["alternatives"][0]["id"] if draft["alternatives"] else ""
             bad_sections.add("selection_reason")
         if "selection_reason" in bad_sections:
-            draft["selection_reason"] = "검증된 제안 중 후속 실험으로 적합성을 판단할 후보입니다."
-            static_templates.extend(template_keys(draft, "selection_reason"))
+            preserved_reason = (
+                "" if selection_changed
+                else _certified_section_sentences(state["segments"], rows, "selection_reason")
+            )
+            if preserved_reason:
+                draft["selection_reason"] = preserved_reason
+            else:
+                draft["selection_reason"] = "검증된 제안 중 후속 실험으로 적합성을 판단할 후보입니다."
+                static_templates.extend(template_keys(draft, "selection_reason"))
         if "experiment" in bad_sections:
-            draft["experiment"] = no_evidence(req, state["arm"])["experiment"]
-            static_templates.extend(template_keys(draft, "experiment"))
+            draft["experiment"], exp_templates = _repair_experiment(
+                draft, state["segments"], rows, no_evidence(req, state["arm"])["experiment"]
+            )
+            static_templates.extend(exp_templates)
+        if "expected_impact" in bad_sections:
+            draft["expected_impact"] = _repair_list_items(draft, state["segments"], rows, "expected_impact")
         if "limitations" in bad_sections:
-            draft["limitations"] = []
+            draft["limitations"] = _repair_list_items(draft, state["segments"], rows, "limitations")
         if "abstention_reason" in bad_sections:
             draft["abstention_reason"] = ""
 
@@ -676,7 +795,7 @@ def build_workflow(*, verify_only=False):
     return graph.compile()
 
 
-def run_workflow(request, *, config=None):
+def run_workflow(request, *, config=None, on_step=None):
     from langsmith import tracing_context
 
     if not isinstance(request, dict):
@@ -691,9 +810,23 @@ def run_workflow(request, *, config=None):
         "workflow_trace": [],
         "started": time.monotonic(),
     }
+    compiled = build_workflow()
     with tracing_context(enabled=False):
-        state = build_workflow().invoke(initial, config={"recursion_limit": 24})
-    return state["result"]
+        if on_step is None:
+            state = compiled.invoke(initial, config={"recursion_limit": 24})
+            return state["result"]
+
+        final_result = None
+        for update in compiled.stream(initial, config={"recursion_limit": 24}, stream_mode="updates"):
+            for node_name, patch in update.items():
+                if not isinstance(patch, dict):
+                    continue
+                if "result" in patch:
+                    final_result = patch["result"]
+                trace = patch.get("workflow_trace") or []
+                latest = trace[-1] if trace else {"node": node_name, "status": "ok", "detail": ""}
+                on_step(latest.get("node", node_name), latest.get("status", "ok"), latest.get("detail", ""))
+        return final_result
 
 
 def verify_existing(result, req, *, config=None):

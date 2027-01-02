@@ -114,6 +114,7 @@ def _empty_abstain_draft():
     draft = {
         "decision": "abstain",
         "summary": summary,
+        "expected_impact": [],
         "alternatives": [],
         "selected": "",
         "selection_reason": "",
